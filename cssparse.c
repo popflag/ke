@@ -36,11 +36,11 @@
 /***********************************************************/
 /* CSS property parser */
 
-static void css_strtoupper(char *buf, int buf_size)
+static void css_strtolower(char *buf, int buf_size)
 {
     /* XXX: handle unicode */
     while (*buf) {
-        *buf++ = toupper(*buf);
+        *buf++ = tolower(*buf);
     }
 }
 
@@ -124,6 +124,37 @@ static int css_get_length(int *length_ptr, int *unit_ptr, const char *p)
     return 0;
 }
 
+/* XXX: expand string dynamically */
+/* XXX: end of line ? */
+static char *css_parse_string(const char **pp)
+{
+    char buf[4096], *q;
+    const char *p;
+    int sep, c;
+
+    p = *pp;
+    q = buf;
+    sep = *p++;
+    for(;;) {
+        c = *p++;
+        if (c == sep || c == '\0')
+            break;
+        if (c == '\\') {
+            c = *p++;
+            if (c == 'A') {
+                c = CSS_CONTENT_EOL;
+            } 
+            /* XXX: hex digits */ 
+        }
+        if ((q - buf) < sizeof(buf) - 1)
+            *q++ = c;
+    }
+    *q = '\0';
+    //    printf("string='%s'\n", buf);
+    *pp = p;
+    return strdup(buf);
+}
+
 static void css_add_prop(CSSProperty ***last_prop, 
                          int property_index, CSSPropertyValue *val_ptr)
 {
@@ -148,7 +179,7 @@ static CSSProperty *css_parse_properties(const char *props_str)
 {
     const char *p;
     char property[64];
-    char buf[256];
+    char buf[1024];
     int property_index, type, val, nb_args, i, unit;
     int property_index1;
     CSSPropertyValue args[4];
@@ -200,6 +231,16 @@ static CSSProperty *css_parse_properties(const char *props_str)
             if (nb_args >= 2 &&
                 !(type & (CSS_TYPE_FOUR)))
                 break;
+
+            if (*p == '\"' || *p == '\'') {
+                /* string parsing */
+                /* if no string expected, continue parsing */
+                if ((type & CSS_TYPE_MASK) != CSS_TYPE_STRING)
+                    goto next;
+                args[0].str = css_parse_string(&p);
+                css_add_prop(&last_prop, property_index, &args[0]);
+                goto next;
+            }
 
             get_str(&p, buf, sizeof(buf), " ;");
 
@@ -396,6 +437,9 @@ void css_dump_properties(CSSProperty *prop)
                     }
                 }
                 break;
+            case CSS_TYPE_STRING:
+                printf("\"%s\"", prop->u.str);
+                break;
             default:
                 printf("[%d]", val);
                 break;
@@ -552,12 +596,12 @@ static void bskip_spaces(CSSBuffer *b, int *ch_ptr)
 }
 
 static void add_attribute(CSSStyleSheetAttributeEntry ***last_attr,
-                          const char *attr, int op, const char *value)
+                          CSSIdent attr, int op, const char *value)
 {
     CSSStyleSheetAttributeEntry *ae;
     
     ae = malloc(sizeof(CSSStyleSheetAttributeEntry) + strlen(value));
-    ae->attr = css_new_ident(attr);
+    ae->attr = attr;
     ae->op = op;
     strcpy(ae->value, value);
     ae->next = NULL;
@@ -603,7 +647,7 @@ static void dup_selector(CSSSimpleSelector *dest, CSSSimpleSelector *src)
     first_attr = NULL;
     plast_attr = &first_attr;
     for(attr = src->attrs; attr != NULL; attr = attr->next)
-        add_attribute(&plast_attr, attr->attr->str,
+        add_attribute(&plast_attr, attr->attr,
                       attr->op, attr->value);
     memcpy(dest, src, sizeof(CSSSimpleSelector));
     dest->attrs = first_attr;
@@ -672,6 +716,9 @@ static void parse_simple_selector(CSSSimpleSelector *ss, CSSBuffer *b,
     tag_id[0] = '\0';
     pclass = 0;
     read_ident(b, &ch, tag, sizeof(tag));
+    /* XXX: we convert it to lower, should do it only for HTML */
+    css_strtolower(tag, sizeof(tag));
+
     /* read '.class', '[xxx]', ':pseudo-class' */
     for(;;) {
         bskip_spaces(b, &ch);
@@ -679,8 +726,7 @@ static void parse_simple_selector(CSSSimpleSelector *ss, CSSBuffer *b,
             /* read the class and add it as an attribute */
             ch = bgetc(b);
             read_ident(b, &ch, value, sizeof(value));
-            add_attribute(&last_attr,
-                          "class", CSS_ATTR_OP_EQUAL, value);
+            add_attribute(&last_attr, CSS_ID_class, CSS_ATTR_OP_EQUAL, value);
         } else if (ch == '#') {
             /* read the id */
             ch = bgetc(b);
@@ -690,6 +736,9 @@ static void parse_simple_selector(CSSSimpleSelector *ss, CSSBuffer *b,
             int op;
             ch = bgetc(b);
             read_ident(b, &ch, attribute, sizeof(attribute));
+            /* XXX: we convert it to lower, should do it only for HTML */
+            css_strtolower(attribute, sizeof(attribute));
+
             switch(ch) {
             case '~':
                 op = CSS_ATTR_OP_IN_LIST;
@@ -719,11 +768,11 @@ static void parse_simple_selector(CSSSimpleSelector *ss, CSSBuffer *b,
             }
             if (ch == ']')
                 ch = bgetc(b);
-            add_attribute(&last_attr, attribute, op, value);
+            add_attribute(&last_attr, css_new_ident(attribute), op, value);
         } else if (ch == ':') {
             ch = bgetc(b);
             read_ident(b, &ch, value, sizeof(value));
-            val = css_get_enum(value, "first-child,link,visited,active,hover,focus,first-line,first-letter");
+            val = css_get_enum(value, "first-child,link,visited,active,hover,focus,first-line,first-letter,before,after");
             if (val >= 0)
                 pclass |= 1 << val;
         } else {
@@ -731,13 +780,14 @@ static void parse_simple_selector(CSSSimpleSelector *ss, CSSBuffer *b,
         }
     }
     memset(ss, 0, sizeof(CSSSimpleSelector));
-    if (tag[0] == '\0')
-        strcpy(tag, "*");
-    ss->tag = css_new_ident(tag);
+    if (tag[0] == '\0') {
+        ss->tag = CSS_ID_ALL;
+    } else {
+        ss->tag = css_new_ident(tag);
+    }
     if (tag_id[0] != '\0') {
         /* XXX: not fully correct, but good enough for now */
-        add_attribute(&last_attr,
-                      "id", CSS_ATTR_OP_EQUAL, value);
+        add_attribute(&last_attr, CSS_ID_id, CSS_ATTR_OP_EQUAL, value);
         /* we also add the id, just in case we use it in the futur */
         ss->tag_id = css_new_ident(tag_id);
     }
@@ -921,15 +971,15 @@ static void dump_selector(CSSSimpleSelector *ss)
         break;
     }
 
-    printf("%s", ss->tag->str);
+    printf("%s", css_ident_str(ss->tag));
     if (ss->pclasses & CSS_PCLASS_FIRST_CHILD)
         printf(":first-child");
 
     if (ss->tag_id)
-        printf("#%s", ss->tag_id->str);
+        printf("#%s", css_ident_str(ss->tag_id));
     ae = ss->attrs;
     while (ae != NULL) {
-        printf("[%s", ae->attr->str);
+        printf("[%s", css_ident_str(ae->attr));
         switch(ae->op) {
         case CSS_ATTR_OP_EQUAL:
             printf("=%s", ae->value);
@@ -1069,39 +1119,37 @@ XMLState *xml_begin(CSSStyleSheet *style_sheet, int flags,
     return s;
 }
 
-static const char *css_attr_str(CSSBox *box, const char *attr_name)
+static const char *css_attr_str(CSSBox *box, CSSIdent attr_id)
 {
-    CSSIdent *id;
     CSSAttribute *attr;
 
-    id = css_new_ident(attr_name);
     attr = box->attrs;
     while (attr != NULL) {
-        if (attr->attr == id)
+        if (attr->attr == attr_id)
             return attr->value;
         attr = attr->next;
     }
     return NULL;
 }
 
-static const char *css_attr_strupper(CSSBox *box, const char *attr_name)
+static const char *css_attr_strlower(CSSBox *box, CSSIdent attr_id)
 {
     static char buf[200];
     const char *value;
-    value = css_attr_str(box, attr_name);
+    value = css_attr_str(box, attr_id);
     if (!value)
         return NULL;
     pstrcpy(buf, sizeof(buf), value);
-    css_strtoupper(buf, sizeof(buf));
+    css_strtolower(buf, sizeof(buf));
     return buf;
 }
     
 
-static int css_attr_int(CSSBox *box, const char *attr_name, int def_val)
+static int css_attr_int(CSSBox *box, CSSIdent attr_id, int def_val)
 {
     const char *str, *p;
     int val;
-    str = css_attr_str(box, attr_name);
+    str = css_attr_str(box, attr_id);
     if (!str)
         return def_val;
     val = strtol(str, (char **)&p, 10);
@@ -1122,13 +1170,14 @@ static void html_eval_tag(CSSBox *box)
 
     first_prop = NULL;
     last_prop = &first_prop;
-    if (box->tag && !strcmp(box->tag->str, "IMG")) {
+    switch(box->tag) {
+    case CSS_ID_img:
         /* set special content */
         box->content_type = CSS_CONTENT_TYPE_IMAGE;
-        width = css_attr_int(box, "WIDTH", 0);
+        width = css_attr_int(box, CSS_ID_width, 0);
         if (width <= 0)
             width = DEFAULT_IMG_WIDTH;
-        height = css_attr_int(box, "HEIGHT", 0);
+        height = css_attr_int(box, CSS_ID_height, 0);
         if (height <= 0)
             height = DEFAULT_IMG_HEIGHT;
 
@@ -1139,25 +1188,37 @@ static void html_eval_tag(CSSBox *box)
         arg.length.val = height;
         arg.length.unit = CSS_UNIT_PIXEL;
         css_add_prop(&last_prop, CSS_height, &arg);
-    } else if (box->tag && !strcmp(box->tag->str, "BODY")) {
-        value = css_attr_str(box, "TEXT");
+        break;
+    case CSS_ID_body:
+        value = css_attr_str(box, CSS_ID_text);
         if (value && !css_get_color(&color, value)) {
             arg.length.val = color;
             arg.length.unit = CSS_UNIT_NONE;
             css_add_prop(&last_prop, CSS_color, &arg);
         }
+        break;
+    case CSS_ID_font:
+        value = css_attr_str(box, CSS_ID_text);
+        if (value && !css_get_color(&color, value)) {
+            arg.length.val = color;
+            arg.length.unit = CSS_UNIT_NONE;
+            css_add_prop(&last_prop, CSS_color, &arg);
+        }
+        break;
+    default:
+        break;
     }
 
     /* generic attributes */
-    value = css_attr_str(box, "BGCOLOR");
+    value = css_attr_str(box, CSS_ID_bgcolor);
     if (value && !css_get_color(&color, value)) {
         arg.length.val = color;
         arg.length.unit = CSS_UNIT_NONE;
         css_add_prop(&last_prop, CSS_background_color, &arg);
     }
-    value = css_attr_strupper(box, "ALIGN");
+    value = css_attr_strlower(box, CSS_ID_align);
     if (value) {
-        val = css_get_enum(value, "LEFT,RIGHT,CENTER");
+        val = css_get_enum(value, "left,right,center");
         if (val >= 0) {
             arg.length.val = val;
             arg.length.unit = CSS_UNIT_NONE;
@@ -1166,8 +1227,7 @@ static void html_eval_tag(CSSBox *box)
     }
 
     /* XXX: add other common tags/attributes */
-
-    value = css_attr_str(box, "STYLE");
+    value = css_attr_str(box, CSS_ID_style);
     if (value) {
         *last_prop = css_parse_properties(value);
     }
@@ -1178,25 +1238,27 @@ static void xml_error(XMLState *s, const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    fprintf(stderr, "xml:%d: ", s->line_num);
-    vfprintf(stderr, fmt, ap);
-    fprintf(stderr, "\n");
+    html_error(s->line_num, fmt, ap);
     va_end(ap);
 }
 
-/* XXX: avoid using strings */
+/* XXX: avoid using strings in tag_closed and generalize */
 typedef struct {
-    const char *tag;         /* tag to handle */
+    CSSIdent tag;    /* tag to handle */
     const char *tag_closed;  /* all the following tags can be closed
                                 automatically */
 } HTMLClosedTags;
 
 static const HTMLClosedTags html_closed_tags[] = {
-    { "LI", "LI,B,I,EM,S,U,STRIKE,STRONG,A" },
-    { "TD", "TD,B,I,EM,S,U,STRIKE,STRONG,A" },
-    { "TR", "TR,TD,B,I,EM,S,U,STRIKE,STRONG,A" },
-    { "B", "I,EM,S,U,STRIKE,STRONG" },
-    { NULL, NULL },
+    { CSS_ID_li, "li,b,i,em,s,u,strike,strong,a" },
+    { CSS_ID_td, "td,th,b,i,em,s,u,strike,strong,a,li" },
+    { CSS_ID_th, "td,th,b,i,em,s,u,strike,strong,a,li" },
+    { CSS_ID_tr, "tr,td,th,b,i,em,s,u,strike,strong,a,li" },
+    { CSS_ID_dt, "dd,b,i,em,s,u,strike,strong,a" },
+    { CSS_ID_dd, "dt,b,i,em,s,u,strike,strong,a" },
+    { CSS_ID_b, "i,em,s,u,strike,strong" },
+    { CSS_ID_table, "font" },
+    { CSS_ID_NIL, NULL },
 };
 
 static int parse_tag(XMLState *s, const char *buf)
@@ -1205,7 +1267,7 @@ static int parse_tag(XMLState *s, const char *buf)
     char attr_name[256];
     char value[2048];
     const char *p;
-    CSSIdent *css_tag;
+    CSSIdent css_tag;
     CSSBox *box, *box1;
     CSSAttribute *first_attr, **pattr, *attr;
 
@@ -1224,13 +1286,17 @@ static int parse_tag(XMLState *s, const char *buf)
 
     /* parse the tag name */
     get_str(&p, tag, sizeof(tag), " \t\n\r/");
+    if (s->is_html)
+        css_strtolower(tag, sizeof(tag));
+    css_tag = css_new_ident(tag);
+    
     if (s->is_html) {
-        css_strtoupper(tag, sizeof(tag));
-        if (!strcmp(tag, "STYLE"))
+        if (css_tag == CSS_ID_style)
             return XML_STATE_STYLE;
-        if (!strcmp(tag, "SCRIPT"))
+        if (css_tag == CSS_ID_script)
             return XML_STATE_SCRIPT;
     }
+
     if (eot)
         goto end_of_tag;
 
@@ -1243,7 +1309,7 @@ static int parse_tag(XMLState *s, const char *buf)
             break;
         get_str(&p, attr_name, sizeof(attr_name), " \t\n\r=/");
         if (s->is_html)
-            css_strtoupper(attr_name, sizeof(attr_name));
+            css_strtolower(attr_name, sizeof(attr_name));
         skip_spaces(&p);
         if (*p == '=') {
             int och;
@@ -1290,10 +1356,10 @@ static int parse_tag(XMLState *s, const char *buf)
         for(;;) {
             if (!ct->tag)
                 break;
-            if (!strcmp(tag, ct->tag)) {
+            if (css_tag == ct->tag) {
                 box1 = s->box;
                 while (box1 != NULL &&
-                       css_get_enum(box1->tag->str, ct->tag_closed) >= 0) {
+                       css_get_enum(css_ident_str(box1->tag), ct->tag_closed) >= 0) {
                     box1 = box1->parent;
                 }
                 if (box1) {
@@ -1306,8 +1372,6 @@ static int parse_tag(XMLState *s, const char *buf)
     }
     
     /* create the new box and add it */
-
-    css_tag = css_new_ident(tag);
     box = css_new_box(css_tag, NULL);
     box->attrs = first_attr;
     if (!s->box) {
@@ -1322,13 +1386,14 @@ static int parse_tag(XMLState *s, const char *buf)
     /* end of tag. If html, check also some common mistakes. FORM is
        considered as self closing to avoid any content problems */
     if ((len > 0 && buf[len - 1] == '/') ||
-        (s->is_html && (!strcmp(tag, "BR") ||
-                        !strcmp(tag, "HR") ||
-                        !strcmp(tag, "META") ||
-                        !strcmp(tag, "LINK") ||
-                        !strcmp(tag, "FORM") ||
-                        !strcmp(tag, "INPUT") ||
-                        !strcmp(tag, "IMG")))) {
+        (s->is_html && (css_tag == CSS_ID_br ||
+                        css_tag == CSS_ID_hr ||
+                        css_tag == CSS_ID_meta ||
+                        css_tag == CSS_ID_link ||
+                        css_tag == CSS_ID_form ||
+                        css_tag == CSS_ID_base ||
+                        css_tag == CSS_ID_input ||
+                        css_tag == CSS_ID_img))) {
     end_of_tag:
         if (s->box) {
             if (s->is_html) {
@@ -1337,18 +1402,19 @@ static int parse_tag(XMLState *s, const char *buf)
             box1 = s->box;
             if (s->is_html) {
                 /* close all non matching tags */
-                while (box1 != NULL && strcmp(box1->tag->str, tag) != 0)
+                while (box1 != NULL && box1->tag != css_tag)
                     box1 = box1->parent;
                 if (!box1) {
                     if (strcmp(tag, "FORM") != 0)
-                        xml_error(s, "unmatched closing tag </%s>", tag);
+                        xml_error(s, "unmatched closing tag </%s>", 
+                                  css_ident_str(css_tag));
                 } else {
                     s->box = box1->parent;
                 }
             } else {
-                if (strcmp(box1->tag->str, tag) != 0) {
+                if (box1->tag != css_tag) {
                     xml_error(s, "unmatched closing tag </%s> for <%s>",
-                              tag, box1->tag->str);
+                              css_ident_str(css_tag), css_ident_str(box1->tag));
                 } else {
                     s->box = box1->parent;
                 }
@@ -1377,7 +1443,7 @@ static void flush_text(XMLState *s)
 
     if (box->u.child.first != NULL) {
         /* non empty box: we add an anonymous box */
-        box1 = css_new_box(NULL, NULL);
+        box1 = css_new_box(CSS_ID_NIL, NULL);
         css_add_box(box, box1);
     } else {
         box1 = box;
@@ -1401,7 +1467,7 @@ static void flush_text_buffer(XMLState *s, int offset0, int offset1)
 
     if (box->u.child.first != NULL) {
         /* non empty box: we add an anonymous box */
-        box1 = css_new_box(NULL, NULL);
+        box1 = css_new_box(CSS_ID_NIL, NULL);
         css_add_box(box, box1);
     } else {
         box1 = box;

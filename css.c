@@ -46,7 +46,7 @@ const CSSPropertyDef css_properties[NB_PROPERTIES] = {
     CSSDEF("float\0none,left,right", block_float, 0, CSS_TYPE_ENUM)
     CSSDEF("font-family", font_family, 1, CSS_TYPE_FONT_FAMILY)
     CSSDEF("font-style\0normal,italic,oblique", font_style, 1, CSS_TYPE_ENUM)
-    CSSDEF("font-weight\0normal,bold", font_weight, 1, CSS_TYPE_ENUM)
+    CSSDEF("font-weight\0normal,bold,bolder,lighter", font_weight, 1, CSS_TYPE_ENUM)
     CSSDEF("font-size", font_size, 1, CSS_TYPE_LENGTH)
     CSSDEF("text-decoration\0none,underline", text_decoration, 1, CSS_TYPE_ENUM)
     CSSDEF("text-align\0left,right,center,justify", text_align, 1, CSS_TYPE_ENUM)
@@ -101,6 +101,7 @@ const CSSPropertyDef css_properties[NB_PROPERTIES] = {
     /* XXX: missing types */
     CSSDEF("line-height", line_height, 1, CSS_TYPE_LENGTH | CSS_TYPE_AUTO)
     CSSDEF("position\0static,relative,absolute,fixed", position, 0, CSS_TYPE_ENUM)
+    CSSDEF("content", content, 0, CSS_TYPE_STRING)
 };
 
 /*************************************************/
@@ -192,6 +193,21 @@ static NextCharFunc get_nextc(CSSBox *box)
 /***********************************************************/
 /* CSS identifier manager */
 
+#define CSS_IDENT_HASH_SIZE 521
+#define CSS_IDENT_INCR     128
+
+static CSSIdentEntry *hash_ident[CSS_IDENT_HASH_SIZE];
+static CSSIdentEntry **table_ident;
+static int table_ident_nb, table_ident_allocated;
+
+const char css_idents[] = 
+"\0"
+"*\0"
+#define CSSID(id) #id "\0"
+#include "cssid.h"
+#undef CSSID
+"\1";
+
 static unsigned int hash_str(const char *str, unsigned int hash_size)
 {
     unsigned int h, ch;
@@ -203,57 +219,63 @@ static unsigned int hash_str(const char *str, unsigned int hash_size)
     return h;
 }
 
-#define CSS_IDENT_HASH_SIZE 521
-
-static CSSIdent *hash_ident[CSS_IDENT_HASH_SIZE];
-
-CSSIdent *css_find_ident(const char *str)
+const char *css_ident_str(CSSIdent id)
 {
-    CSSIdent *p;
-
-    p = hash_ident[hash_str(str, CSS_IDENT_HASH_SIZE)];
-    while (p != NULL) {
-        if (!strcmp(str, p->str))
-            return p;
-        p = p->hash_next;
-    }
-    return NULL;
+    return table_ident[id]->str;
 }
 
-CSSIdent *css_new_ident(const char *str)
+CSSIdent css_new_ident(const char *str)
 {
-    CSSIdent **pp, *p;
+    CSSIdentEntry **pp, *p;
+    int n;
 
     pp = &hash_ident[hash_str(str, CSS_IDENT_HASH_SIZE)];
     p = *pp;
     while (p != NULL) {
         if (!strcmp(str, p->str)) {
-            p->count++;
-            return p;
+            return p->id;
         }
         p = p->hash_next;
     }
-    p = malloc(sizeof(CSSIdent) + strlen(str));
+    p = malloc(sizeof(CSSIdentEntry) + strlen(str));
     if (!p)
-        return NULL;
-    p->count = 1;
+        return CSS_ID_NIL;
+    p->id = table_ident_nb;
     strcpy(p->str, str);
     p->hash_next = *pp;
     *pp = p;
-    return p;
+
+    /* put ident in table */
+    if (table_ident_nb == table_ident_allocated) {
+        n = table_ident_allocated + CSS_IDENT_INCR;
+        pp = realloc(table_ident, n * sizeof(CSSIdentEntry *));
+        if (!pp) {
+            free(p);
+            return CSS_ID_NIL;
+        }
+        table_ident = pp;
+        table_ident_allocated = n;
+    }
+    table_ident[table_ident_nb++] = p;
+
+    return p->id;
 }
 
-void css_free_ident(CSSIdent *p)
+static void css_init_idents(void)
 {
-    CSSIdent **pp;
-    if (!p)
+    const char *p, *r;
+    char buf[64];
+
+    if (table_ident_nb != 0)
         return;
-    if (--p->count == 0) {
-        pp = &hash_ident[hash_str(p->str, CSS_IDENT_HASH_SIZE)];
-        while (*pp != p) 
-            pp = &(*pp)->hash_next;
-        *pp = p->hash_next;
-        free(p);
+    
+    for(p = css_idents; *p != '\1'; p = r + 1) {
+        r = p;
+        while (*r)
+            r++;
+        memcpy(buf, p, r - p);
+        buf[r - p] = '\0';
+        css_new_ident(buf);
     }
 }
 
@@ -277,6 +299,8 @@ static void css_eval_property(CSSContext *s,
     ptr = (int *)((char *)state + def->struct_offset);
     if (p->u.length.val == CSS_INHERIT) {
         *ptr = *(int *)((char *)state_parent + def->struct_offset);
+    } else if ((def->type & CSS_TYPE_MASK) == CSS_TYPE_STRING) {
+        *(char **)ptr = p->u.str;
     } else {
         switch(p->u.length.unit) {
         case CSS_UNIT_NONE:
@@ -315,7 +339,7 @@ static void css_eval_property(CSSContext *s,
 static inline int attribute_match(CSSStyleSheetAttributeEntry *e,
                                   CSSAttribute *a)
 {
-    CSSIdent *attr;
+    CSSIdent attr;
     int op;
 
     /* no match possible if no attribute */
@@ -343,20 +367,24 @@ static inline int attribute_match(CSSStyleSheetAttributeEntry *e,
     return 0;
 }
 
-/* return true if box matches simple selector ss (may recurse) */
+/* return true if (box,pelement) matches simple selector ss (may
+   recurse) */
 /* XXX: exclude anonymous boxes */
-static int selector_match(CSSSimpleSelector *ss, CSSBox *box)
+static int selector_match(CSSSimpleSelector *ss, 
+                          CSSBox *box)
 {
     CSSStyleSheetAttributeEntry *ae;
     CSSBox *box1, *lbox;
-    static CSSIdent *tagall = NULL;
 
-    /* XXX: suppress this mess */
-    if (!tagall) 
-        tagall = css_find_ident("*");
-
-    if (ss->tag != box->tag && ss->tag != tagall)
+    if (ss->tag != box->tag && ss->tag != CSS_ID_ALL)
         return 0;
+    
+    /* first child test */
+    if (ss->pclasses & CSS_PCLASS_FIRST_CHILD) {
+        box1 = box->parent;
+        if (box1 && box != box1->u.child.first)
+            return 0;
+    }
 
     switch(ss->tree_op) {
     case CSS_TREE_OP_DESCENDANT:
@@ -400,41 +428,60 @@ found:
     return 1;
 }
 
-static void apply_properties(CSSContext *s, CSSIdent *tag, CSSBox *box,
-                             CSSState *state, CSSState *state_parent)
+#define PELEMENTS_MASK (~CSS_PCLASS_FIRST_CHILD)
+
+static int apply_properties(CSSContext *s, CSSIdent tag, 
+                            CSSBox *box, int pelement,
+                            CSSState *state, CSSState *state_parent)
 {
     CSSStyleSheetEntry *e;
     CSSProperty *p;
-
+    int pelement_found;
+    
     /* go thru the style sheet */
     e = s->style_sheet->tag_hash[css_hash_ident(tag, CSS_TAG_HASH_SIZE)];
+    pelement_found = 0;
     while (e != NULL) {
         if (e->sel.tag == tag) {
             /* verify media */
             if ((s->media & e->media) == 0)
                 goto next;
             if (selector_match(&e->sel, box)) {
-                /* apply properties */
-                p = e->props;
-                while (p != NULL) {
-                    css_eval_property(s, state, p, state_parent);
-                    p = p->next;
+                /* add pseudo classes found */
+                pelement_found |= e->sel.pclasses;
+                /* see if selector pseudo classes matches pseudo
+                   element (null means none) */
+                if ((pelement == 0 && 
+                     (e->sel.pclasses & PELEMENTS_MASK) == 0) ||
+                    (pelement != 0 && 
+                     (e->sel.pclasses & pelement) != 0)) {
+                    /* apply properties */
+                    p = e->props;
+                    while (p != NULL) {
+                        css_eval_property(s, state, p, state_parent);
+                        p = p->next;
+                    }
                 }
             }
         }
     next:
         e = e->hash_next;
     }
+    return pelement_found;
 }
 
-static void css_eval(CSSContext *s,
-                     CSSState *state, CSSBox *box, CSSState *state_parent)
+/* only rules matching (box, pelement) are considered. All the pseudo
+   element found for the box are returned, so that new boxes can be
+   created for before & after pseudo elements. */
+static int css_eval(CSSContext *s,
+                    CSSState *state, CSSBox *box, int pelement, 
+                    CSSState *state_parent)
 {
-    CSSIdent *tag;
     const CSSPropertyDef *def;
     int *ptr_parent, *ptr, type, val, i;
     CSSProperty *p;
-
+    int pelement_found;
+    
     /* inherit properties or set to default value */
     def = css_properties;
     while (def < css_properties + NB_PROPERTIES) {
@@ -464,13 +511,11 @@ static void css_eval(CSSContext *s,
     }
 
     /* apply generic attributes */
-    tag = css_find_ident("*");
-    if (tag) {
-        apply_properties(s, tag, box, state, state_parent);
-    }
-       
+    pelement_found = apply_properties(s, CSS_ID_ALL, box, pelement,
+                                      state, state_parent);
     if (box->tag) {
-        apply_properties(s, box->tag, box, state, state_parent);
+        pelement_found |= apply_properties(s, box->tag, box, pelement,
+                                           state, state_parent);
     }
 
     /* apply explicit properties */
@@ -485,6 +530,204 @@ static void css_eval(CSSContext *s,
         if (state->border_colors[i] == COLOR_TRANSPARENT)
             state->border_colors[i] = state->color;
     }
+    return pelement_found;
+}
+
+static void set_default_props(CSSContext *s, CSSState *props)
+{
+    memset(props, 0, sizeof(CSSState));
+    
+    /* size of 12 points */
+    props->font_size = (12 * s->dots_per_inch) / 72;
+    props->font_family = QE_FAMILY_SERIF;
+    props->border_colors[0] = COLOR_TRANSPARENT;
+    props->border_colors[1] = COLOR_TRANSPARENT;
+    props->border_colors[2] = COLOR_TRANSPARENT;
+    props->border_colors[3] = COLOR_TRANSPARENT;
+    props->bgcolor = COLOR_TRANSPARENT;
+}
+
+/* accepts null strings */
+static inline int strcmp_null(const char *s1, const char *s2)
+{
+    if (s1 == NULL || s2 == NULL) {
+        return (s1 != s2);
+    } else {
+        return strcmp(s1, s2);
+    }
+}
+
+/* hash a byte string */
+/* XXX: faster hash ? */
+static inline unsigned int hash_bytes(unsigned int h, 
+                                      const unsigned char *p, int len)
+{
+    const unsigned char *p_end;
+
+    p_end = p + len;
+    for(; p < p_end; p++) {
+        h = ((h << 8) + p[0]) % PROPS_HASH_SIZE;
+    }
+    return h;
+}
+
+static unsigned int hash_props(CSSState *props)
+{
+    unsigned int h;
+
+    /* since no holes are the the structure, we can compute the hash on
+       the bytes */
+    h = hash_bytes(0, (unsigned char *)props, PROPS_SIZE);
+    if (props->content)
+        h = hash_bytes(h, props->content, strlen(props->content));
+    return h;
+}
+
+static int is_equal_props(CSSState *p1, CSSState *p2)
+{
+    if (memcmp(p1, p2, PROPS_SIZE) != 0)
+        return 0;
+    return !strcmp_null(p1->content, p2->content);
+}
+
+/* allocate a memory slot for 'props' which is shared with others */
+static CSSState *allocate_props(CSSContext *s, CSSState *props)
+{
+    CSSState **pp, *p;
+    pp = &s->hash_props[hash_props(props)];
+    for(;;) {
+        p = *pp;
+        if (!p)
+            break;
+        /* if properties are already there, then no need to allocate */
+        if (is_equal_props(p, props))
+            return p;
+        pp = &p->hash_next;
+    }
+    /* add new props */
+    p = malloc(sizeof(CSSState));
+    if (!p)
+        return NULL;
+    s->nb_props++;
+    memcpy(p, props, sizeof(CSSState));
+    if (props->content)
+        p->content = strdup(props->content);
+    *pp = p;
+    p->hash_next = NULL;
+    return p;
+}
+
+/* free one CSSState */
+static void free_props(CSSState *props)
+{
+    free(props->content);
+    free(props);
+}
+
+static int css_compute_block(CSSContext *s, CSSBox *box, 
+                             CSSState *parent_props);
+
+static CSSBox *add_before_after_box(CSSContext *s, 
+                                    CSSBox *box, int pelement)
+{
+    CSSState pelement_props1, *pelement_props = &pelement_props1;
+    CSSBox *box1;
+
+    css_eval(s, pelement_props, box, pelement, box->props);
+    if (!pelement_props->content) 
+        return NULL;
+    box1 = css_new_box(CSS_ID_NIL, NULL);
+    if (!box1) 
+        return NULL;
+    css_compute_block(s, box1, pelement_props);
+    css_set_text_string(box1, pelement_props->content);
+    return box1;
+}
+
+/* compute the CSS properties of a box */
+static int css_compute_block(CSSContext *s, CSSBox *box, 
+                             CSSState *parent_props)
+{
+    CSSState *aprops;
+    CSSState props1, *props = &props1;
+    CSSBox *box1, *box_next, **pbox;
+    int pelement_found;
+    
+    pelement_found = css_eval(s, props, box, 0, parent_props);
+
+    /* allocate the properties for this box */
+    aprops = allocate_props(s, props);
+    if (!aprops)
+        return -1;
+    box->props = aprops;
+
+    /* if the box is of type block, then it must contains childs,
+       so we add a child as a dummy box */
+    if (props->display != CSS_DISPLAY_INLINE &&
+        box->content_type != CSS_CONTENT_TYPE_CHILDS) {
+        css_make_child_box(box);
+    }
+
+    /* if boxes are inside, then evaluate their properties too */
+    if (box->content_type == CSS_CONTENT_TYPE_CHILDS) {
+        /* other boxes are inside: handle them */
+        for(box1 = box->u.child.first; box1 != NULL; box1 = box_next) {
+            /* need to take next here because of :after inserted boxes */
+            box_next = box1->next;
+            if (css_compute_block(s, box1, props) < 0)
+                return -1;
+        }
+        /* for :after and :before we create new boxes at the start or
+           the end of the child list */
+        /* XXX: mark them as temporary */
+        if (pelement_found & CSS_PCLASS_BEFORE) {
+            box1 = add_before_after_box(s, box, CSS_PCLASS_BEFORE);
+            box1->next = box->u.child.first;
+            box->u.child.first = box1;
+            box1->parent = box;
+        }
+        if (pelement_found & CSS_PCLASS_AFTER) {
+            box1 = add_before_after_box(s, box, CSS_PCLASS_AFTER);
+            pbox = &box->u.child.first;
+            while (*pbox != NULL)
+                pbox = &(*pbox)->next;
+            *pbox = box1;
+            box1->next = NULL;
+        }
+    } else {
+        /* inline case for before & after : insert directly in list */
+        if (pelement_found & CSS_PCLASS_BEFORE) {
+            box1 = add_before_after_box(s, box, CSS_PCLASS_BEFORE);
+            /* add before box */
+            pbox = &box->parent->u.child.first;
+            while (*pbox != box)
+                pbox = &(*pbox)->next;
+            box1->next = *pbox;
+            *pbox = box1;
+            box1->parent = box->parent;
+        }
+        if (pelement_found & CSS_PCLASS_AFTER) {
+            box1 = add_before_after_box(s, box, CSS_PCLASS_AFTER);
+            /* add after box */
+            box1->next = box->next;
+            box->next = box1;
+            box1->parent = box->parent;
+        }
+    }
+    return 0;
+}
+
+/* compute the CSS properties of a complete document */
+int css_compute(CSSContext *s, CSSBox *box)
+{
+    CSSState props1, *default_props = &props1;
+    int ret;
+
+    //    css_dump(box);
+    set_default_props(s, default_props);
+    ret = css_compute_block(s, box, default_props);
+    //    printf("nb_props=%d\n", s->nb_props);
+    return ret;
 }
 
 /* split a css inline box at text offset 'offset' */
@@ -508,6 +751,7 @@ static void css_box_split(CSSBox *box1, int offset)
     if (!box2) 
         return;
     memset(box2, 0, sizeof(CSSBox));
+    box2->props = box1->props; /* same properties */
     box2->content_type = box1->content_type;
     box2->content_eol = box1->content_eol;
     box1->content_eol = 0;
@@ -542,8 +786,7 @@ typedef struct LayoutState {
 } LayoutState;
 
 static int css_layout_block(LayoutState *s, LayoutOutput *block_layout,
-                            CSSBox *block_box, CSSState *block_props,
-                            int x_parent, int y_parent);
+                            CSSBox *block_box, int x_parent, int y_parent);
 
 
 typedef struct BidirComputeState {
@@ -991,7 +1234,8 @@ static QEFont *css_select_font(QEditScreen *screen, CSSState *props)
     style = 0;
     if (props->font_style == CSS_FONT_STYLE_ITALIC)
         style |= QE_STYLE_ITALIC;
-    if (props->font_weight >= CSS_FONT_WEIGHT_BOLD)
+    if (props->font_weight == CSS_FONT_WEIGHT_BOLD ||
+        props->font_weight == CSS_FONT_WEIGHT_BOLDER)
         style |= QE_STYLE_BOLD;
     if (props->text_decoration == CSS_TEXT_DECORATION_UNDERLINE)
         style |= QE_STYLE_UNDERLINE;
@@ -1094,10 +1338,11 @@ static CSSBox *css_flush_fragment(InlineLayout *s, CSSBox *box, CSSState *props,
 /* Layout one inline box. Return the next box to layout (may be before
    'box' in case of line cut) */
 static int css_layout_inline_box(InlineLayout *s, 
-                                 CSSBox *box, CSSState *props,
+                                 CSSBox *box,
                                  int baseline, int ascent, int descent,
                                  CSSBox **next_box_ptr)
 {
+    CSSState *props = box->props;
     unsigned long offset, offset0;
     int ch, space, eob, ret;
     WordChar *c;
@@ -1134,14 +1379,11 @@ static int css_layout_inline_box(InlineLayout *s,
     }
 
     if (box->content_type == CSS_CONTENT_TYPE_CHILDS) {
-        CSSState props1, *child_props = &props1;
         CSSBox *box1;
 
         box1 = box->u.child.first;
         while (box1 != NULL) {
-            css_eval(s->ctx, child_props, box1, props);
-            ret = css_layout_inline_box(s, box1, child_props,
-                                        baseline, 
+            ret = css_layout_inline_box(s, box1, baseline, 
                                         font->ascent, font->descent,
                                         &box1);
             if (ret)
@@ -1227,8 +1469,12 @@ static int css_layout_inline_box(InlineLayout *s,
                     offset0 = offset;
                     ch = nextc(s->ctx->b, &offset);
 
-                    /* special case: '\n' is handled in pre mode */
-                    if (ch == '\n' && props->white_space == CSS_WHITE_SPACE_PRE) {
+                    /* special case: '\n' is handled in pre mode, or
+                       special '\A' character in css content
+                       property. */
+                    if ((ch == '\n' && 
+                         props->white_space == CSS_WHITE_SPACE_PRE) ||
+                        ch == CSS_CONTENT_EOL) {
                         /* cannot split in PRE mode, so no handling
                            necessary */
                         css_flush_fragment(s, box, props, font);
@@ -1305,12 +1551,10 @@ static int css_layout_inline_box(InlineLayout *s,
 
 /* split the text in lines and layout each line */
 static int css_layout_lines(InlineLayout *s,
-                            CSSBox *first_box, CSSBox *end_box,
-                            CSSState *parent_props)
+                            CSSBox *first_box, CSSBox *end_box)
 {
     /* bow = beginning of word, bol = beginning of line */
     CSSBox *box; 
-    CSSState props1, *props = &props1;
     QEFont *font;
     int ret;
 
@@ -1325,10 +1569,9 @@ static int css_layout_lines(InlineLayout *s,
     
     box = first_box;
     while (box != NULL && box != end_box) {
-        css_eval(s->ctx, props, box, parent_props);
         /* select the correct font */
-        font = css_select_font(s->ctx->screen, props);
-        ret = css_layout_inline_box(s, box, props, 
+        font = css_select_font(s->ctx->screen, box->props);
+        ret = css_layout_inline_box(s, box,
                                     font->ascent, font->ascent, font->descent,
                                     &box);
         if (ret)
@@ -1339,18 +1582,19 @@ static int css_layout_lines(InlineLayout *s,
     if (s->char_pos > 0) {
         /* XXX: we do not use exactly the right
            properties. The CSS2 spec is not precise enough */
-        css_flush_line(s, s->line_boxes, s->line_pos, parent_props);
+        css_flush_line(s, s->line_boxes, s->line_pos, 
+                       s->line_boxes[0].box->props);
     }
     return 0;
 }
 
 static int css_layout_inline(InlineLayout *layout, 
-                             CSSBox *first_box, CSSBox *end_box, CSSState *parent_props)
+                             CSSBox *first_box, CSSBox *end_box)
 {
     /* computation of the embedding levels */
     css_layout_bidir(layout->ctx, first_box, end_box);
 
-    if (css_layout_lines(layout, first_box, end_box, parent_props))
+    if (css_layout_lines(layout, first_box, end_box))
         return -1;
     return 0;
 }
@@ -1403,13 +1647,10 @@ static void allocate_column(TableLayout *s)
     }
 }
 
-static int render_table_row(TableLayout *s, 
-                            CSSBox *row, CSSState *row_props);
-static void layout_table_row_fixed(TableLayout *s, 
-                                   CSSBox *row, CSSState *row_props);
+static int render_table_row(TableLayout *s, CSSBox *row);
+static void layout_table_row_fixed(TableLayout *s, CSSBox *row);
 
-static int layout_table_recurse(TableLayout *s, 
-                                CSSBox *parent_box, CSSState *parent_props)
+static int layout_table_recurse(TableLayout *s, CSSBox *parent_box)
 {
     CSSState props1, *props = &props1;
     CSSBox *box;
@@ -1417,16 +1658,16 @@ static int layout_table_recurse(TableLayout *s,
     /* get the first row and examine each column element */
     box = parent_box->u.child.first;
     while (box != NULL) {
-        css_eval(&s->layout_state->ctx, props, box, parent_props);
+        props = box->props;
         switch(props->display) {
         case CSS_DISPLAY_TABLE_ROW:
             switch(s->state) {
             case TABLE_LAYOUT_RENDER:
-                if (render_table_row(s, box, props))
+                if (render_table_row(s, box))
                     return -1;
                 break;
             case TABLE_LAYOUT_COMPUTE_COL_FIXED:
-                layout_table_row_fixed(s, box, props);
+                layout_table_row_fixed(s, box);
                 break;
             }
             s->row++;
@@ -1434,12 +1675,12 @@ static int layout_table_recurse(TableLayout *s,
         case CSS_DISPLAY_TABLE_ROW_GROUP:
         case CSS_DISPLAY_TABLE_HEADER_GROUP:
         case CSS_DISPLAY_TABLE_FOOTER_GROUP:
-            if (layout_table_recurse(s, box, props))
+            if (layout_table_recurse(s, box))
                 return -1;
             break;
         case CSS_DISPLAY_TABLE_COLUMN_GROUP:
             if (s->state == TABLE_LAYOUT_COMPUTE_COL_FIXED) {
-                if (layout_table_recurse(s, box, props))
+                if (layout_table_recurse(s, box))
                     return -1;
             }
             break;
@@ -1467,7 +1708,7 @@ static int layout_table_recurse(TableLayout *s,
                     box->width = s->table_width;
                 }
                 if (css_layout_block(s->layout_state, 
-                                     &layout, box, props, 0, 0))
+                                     &layout, box, 0, 0))
                     return -1;
                 box->y = 0;
                 box->x = (s->table_width - box->width) / 2;
@@ -1482,11 +1723,10 @@ static int layout_table_recurse(TableLayout *s,
     return 0;
 }
 
-static void layout_table_row_fixed(TableLayout *s, 
-                                   CSSBox *row, CSSState *row_props)
+static void layout_table_row_fixed(TableLayout *s, CSSBox *row)
 {
     CSSBox *cell;
-    CSSState props2, *cell_props = &props2;
+    CSSState *cell_props;
 
     /* we only process the first row */
     if (s->row != 0)
@@ -1494,7 +1734,7 @@ static void layout_table_row_fixed(TableLayout *s,
 
     for(cell = row->u.child.first; cell != NULL; 
         cell = cell->next) {
-        css_eval(&s->layout_state->ctx, cell_props, cell, row_props);
+        cell_props = cell->props;
         if (cell_props->display == CSS_DISPLAY_TABLE_CELL) {
             allocate_column(s);
             /* if a width is specified, we use it */
@@ -1525,12 +1765,12 @@ static inline int is_valign_baseline(int v)
 }
 
 static int render_table_row(TableLayout *s, 
-                            CSSBox *row, CSSState *row_props)
+                            CSSBox *row)
 {
     LayoutOutput layout;
     int x, row_height, col, nb_cols, w, h, baseline;
     CSSBox *cell;
-    CSSState props2, *props = &props2;
+    CSSState *props;
     CSSRect border;
 
     /* compute horizontal position of cells */
@@ -1539,7 +1779,7 @@ static int render_table_row(TableLayout *s,
     baseline = 0;
     for(cell = row->u.child.first, col = 0; cell != NULL; 
         cell = cell->next) {
-        css_eval(&s->layout_state->ctx, props, cell, row_props);
+        props = cell->props;
         if (props->display == CSS_DISPLAY_TABLE_CELL && 
             col < s->nb_cols) {
             ColStruct *c = &s->cols[col];
@@ -1558,7 +1798,7 @@ static int render_table_row(TableLayout *s,
             w = c->width;
             cell->width = w - props->padding.x1 - props->padding.x2 -
                 border.x1 - border.x2;
-            if (css_layout_block(s->layout_state, &layout, cell, props, 0, 0))
+            if (css_layout_block(s->layout_state, &layout, cell, 0, 0))
                 return -1;
             h = cell->height + border.y1 + border.y2 + 
                 props->padding.y1 + props->padding.y2;
@@ -1594,8 +1834,8 @@ static int render_table_row(TableLayout *s,
         }
         row_height = max(h, row_height);
     }
-    if (row_props->height != CSS_AUTO) {
-        row_height = max(row_height, row_props->height);
+    if (row->props->height != CSS_AUTO) {
+        row_height = max(row_height, row->props->height);
     }
 
     /* we know row_height: definitive vertical positionning */
@@ -1633,7 +1873,7 @@ static int render_table_row(TableLayout *s,
 
 /* implementation of the CSS fixed layout algorithm */
 static int css_fixed_layout(TableLayout *tl,
-                            CSSBox *table_box, CSSState *table_props)
+                            CSSBox *table_box)
 {
     int nb_auto_cols, available_width, available_width1, i, j, tot_width;
     int cell_width;
@@ -1644,7 +1884,7 @@ static int css_fixed_layout(TableLayout *tl,
     tl->cols = NULL;
     tl->column_index = 0;
     tl->row = 0;
-    if (layout_table_recurse(tl, table_box, table_props))
+    if (layout_table_recurse(tl, table_box))
         return -1;
     
     /* compute the column widths */
@@ -1690,9 +1930,10 @@ static int css_fixed_layout(TableLayout *tl,
    XXX: handle captions
 */
 static int css_layout_table(LayoutState *s, LayoutOutput *table_layout,
-                            CSSBox *table_box, CSSState *table_props)
+                            CSSBox *table_box)
 {
     TableLayout tl1, *tl = &tl1;
+    CSSState *table_props = table_box->props;
 
     tl->layout_state = s;
     tl->border_collapse = table_props->border_collapse;
@@ -1707,7 +1948,7 @@ static int css_layout_table(LayoutState *s, LayoutOutput *table_layout,
     table_layout->margin_bottom = table_props->margin.y2;
 
     if (table_props->table_layout == CSS_TABLE_LAYOUT_FIXED || 1) {
-        if (css_fixed_layout(tl, table_box, table_props)) {
+        if (css_fixed_layout(tl, table_box)) {
             free(tl->cols);
             return -1;
         }
@@ -1718,7 +1959,7 @@ static int css_layout_table(LayoutState *s, LayoutOutput *table_layout,
     tl->y = 0;
     tl->state = TABLE_LAYOUT_RENDER;
     tl->table_width = table_props->width;
-    if (layout_table_recurse(tl, table_box, table_props)) {
+    if (layout_table_recurse(tl, table_box)) {
         free(tl->cols);
         return -1;
     }
@@ -1747,7 +1988,7 @@ static int css_layout_float(InlineLayout *s, CSSBox *box,
     box->width = props->width;
     
     /* layout the interior */
-    if (css_layout_block(l, &layout, box, props, 0, 0)) {
+    if (css_layout_block(l, &layout, box, 0, 0)) {
         free(b);
         return -1;
     }
@@ -1783,25 +2024,6 @@ static int css_layout_float(InlineLayout *s, CSSBox *box,
 }
 
 
-/* if 'box' is not a box suitable to have child, transform it into a
-   such a box */
-void css_make_child_box(CSSBox *box)
-{
-    CSSBox *box1;
-
-    if (box->content_type != CSS_CONTENT_TYPE_CHILDS) {
-        /* the box already contains text : we create a subbox cloning the parent box */
-        box1 = css_new_box(NULL, NULL);
-        box1->u.buffer.start = box->u.buffer.start;
-        box1->u.buffer.end = box->u.buffer.end;
-        box1->content_type = box->content_type;
-        box->content_type = CSS_CONTENT_TYPE_CHILDS;
-        box->u.child.first = box1;
-        box->u.child.last = box1;
-        box1->parent = box;
-    }
-}
-
 /* layout the interior of box 'box' with the already computed
    properties 'block_props'. 'width' and 'height' must have
    reasonnable values before calling this function. If height == 0,
@@ -1811,35 +2033,31 @@ void css_make_child_box(CSSBox *box)
    block_box. They are needed only in case of floats blocks.
  */
 static int css_layout_block(LayoutState *s, LayoutOutput *block_layout,
-                            CSSBox *block_box, CSSState *block_props,
-                            int x_parent, int y_parent)
+                            CSSBox *block_box, int x_parent, int y_parent)
 {
     CSSBox *box, *prev_box;
-    CSSState props1, *props = &props1;
+    CSSState *props, *block_props;
     int ymargin, last_ymargin, is_first_box;
     LayoutOutput layout;
     InlineLayout inline_layout, *il = &inline_layout;
 
     if (s->ctx.abort_func(s->ctx.abort_opaque))
         return -1;
-
+    
+    block_props = block_box->props;
 #if 0
     {
         printf("layout %s", 
-           block_box->tag->str);
+               block_box->tag ? block_box->tag->str : "<null>");
         if (block_box->content_type == CSS_CONTENT_TYPE_BUFFER) 
             printf(" offset=%ld", block_box->u.buffer.start);
         printf("\n");
     }
 #endif
-                   
     /* put initial values for margins */
     block_layout->margin_top = block_props->margin.y1;
     block_layout->margin_bottom = block_props->margin.y2;
     
-    /* if the box contain text, we make an anonymous box */
-    css_make_child_box(block_box);
-
     box = block_box->u.child.first;
     if (!box) {
         /* empty block, nothing more to do */
@@ -1857,7 +2075,7 @@ static int css_layout_block(LayoutState *s, LayoutOutput *block_layout,
     last_ymargin = 0; /* not used */
     is_first_box = 1;
     while (box != NULL) {
-        css_eval(&s->ctx, props, box, block_props);
+        props = box->props;
         ddprintf("box=%p w=%d disp=%d width=%d w_up=%d width_up=%d\n", 
                  box, box->width, props->display, props->width, 
                  block_box->width, block_props->width);
@@ -1900,7 +2118,7 @@ static int css_layout_block(LayoutState *s, LayoutOutput *block_layout,
                 box->height = props->height;
             }
             /* XXX: y_parent does not take into account margins ! */
-            if (css_layout_block(s, &layout, box, props, 
+            if (css_layout_block(s, &layout, box,
                                  x_parent + box->x, 
                                  y_parent + il->y + props->border.y1 + props->padding.y1))
                 return -1;
@@ -1918,7 +2136,7 @@ static int css_layout_block(LayoutState *s, LayoutOutput *block_layout,
             } else {
                 box->height = props->height;
             }
-            if (css_layout_table(s, &layout, box, props))
+            if (css_layout_table(s, &layout, box))
                 return -1;
             break;
         case CSS_DISPLAY_INLINE:
@@ -1933,11 +2151,11 @@ static int css_layout_block(LayoutState *s, LayoutOutput *block_layout,
                     box = box->next;
                     if (box == NULL)
                         break;
-                    css_eval(&s->ctx, props, box, block_props);
+                    props = box->props;
                     if (props->display != CSS_DISPLAY_INLINE)
                         break;
                 }
-                if (css_layout_inline(il, first_box, box, block_props))
+                if (css_layout_inline(il, first_box, box))
                     return -1;
                 last_ymargin = 0;
             }
@@ -1984,16 +2202,13 @@ static int css_layout_block(LayoutState *s, LayoutOutput *block_layout,
 /* get document extends & global background infos */
 
 static void css_compute_bbox_block(CSSContext *s,
-                                   CSSBox *box, CSSState *props_parent, 
+                                   CSSBox *box,
                                    int x_parent, int y_parent)
 {
     CSSBox *tt;
-    CSSState props1, *props = &props1;
+    CSSState *props = box->props;
     int x0, y0;
     
-    /* eval the properties for this box */
-    css_eval(s, props, box, props_parent);
-
     if (props->visibility == CSS_VISIBILITY_HIDDEN) {
         css_set_rect(&box->bbox, 0, 0, 0, 0);
         return;
@@ -2017,33 +2232,17 @@ static void css_compute_bbox_block(CSSContext *s,
         /* other boxes are inside: display them */
         tt = box->u.child.first;
         while (tt) {
-            css_compute_bbox_block(s, tt, props, x0, y0);
+            css_compute_bbox_block(s, tt, x0, y0);
             css_union_rect(&box->bbox, &tt->bbox);
             tt = tt->next;
         }
     }
 }
 
-static void set_default_props(CSSContext *s, CSSState *props)
-{
-    memset(props, 0, sizeof(CSSState));
-    
-    /* size of 12 points */
-    props->font_size = (12 * s->dots_per_inch) / 72;
-    props->font_family = QE_FAMILY_SERIF;
-    props->border_colors[0] = COLOR_TRANSPARENT;
-    props->border_colors[1] = COLOR_TRANSPARENT;
-    props->border_colors[2] = COLOR_TRANSPARENT;
-    props->border_colors[3] = COLOR_TRANSPARENT;
-    props->bgcolor = COLOR_TRANSPARENT;
-}
-
 /* main css layout function. Return non zero if interrupted */
 int css_layout(CSSContext *s, CSSBox *box, int width,
                CSSAbortFunc abort_func, void *abort_opaque)
 {
-    CSSState props1, *default_props = &props1;
-    CSSState props2, *props = &props2;
     LayoutState layout_state;
     LayoutOutput layout;
     int ret;
@@ -2051,19 +2250,14 @@ int css_layout(CSSContext *s, CSSBox *box, int width,
     s->abort_func = abort_func;
     s->abort_opaque = abort_opaque;
     
-    set_default_props(s, default_props);
-
-    css_eval(s, props, box, default_props);
     box->width = width;
-    props->width = width;
-
     layout_state.ctx = *s;
     layout_state.first_float = NULL;
-    ret = css_layout_block(&layout_state, &layout, box, props, 0, 0);
+    ret = css_layout_block(&layout_state, &layout, box, 0, 0);
     if (ret)
         return ret;
     /* now compute the bbox of all non hidden boxes */
-    css_compute_bbox_block(s, box, default_props, 0, 0);
+    css_compute_bbox_block(s, box, 0, 0);
     return 0;
 }
 
@@ -2073,15 +2267,15 @@ int css_layout(CSSContext *s, CSSBox *box, int width,
 
 int box_get_text(CSSContext *s,
                  unsigned int *line_buf, int max_size, 
-                 int *offsets,
-                 CSSBox *box, CSSState *props)
+                 int *offsets, CSSBox *box)
 {
     /* final box with text inside */
     unsigned long offset, offset0;
     unsigned int *q;
     int c, space_collapse, last_space, space;
     NextCharFunc nextc;
-    
+    CSSState *props = box->props;
+
     nextc = get_nextc(box);
     space_collapse = (props->white_space == CSS_WHITE_SPACE_NORMAL ||
                       props->white_space == CSS_WHITE_SPACE_NOWRAP);
@@ -2228,14 +2422,14 @@ static void css_display_block(CSSContext *s,
                               CSSBox *box, CSSState *props_parent,
                               CSSRect *clip_box, int x_parent, int y_parent)
 {
-    CSSState props1, *props = &props1;
+    CSSState *props;
     int x0, y0, x1, y1, x2, y2;
     CSSBox *tt;
     QEditScreen *scr = s->screen;
     CSSRect old_clip;
 
     /* eval the properties for this box */
-    css_eval(s, props, box, props_parent);
+    props = box->props;
 
     if (props->visibility == CSS_VISIBILITY_HIDDEN)
         return;
@@ -2319,8 +2513,7 @@ static void css_display_block(CSSContext *s,
             int len;
             QEFont *font;
             
-            len = box_get_text(s, line_buf, MAX_LINE_SIZE, NULL, 
-                               box, props);
+            len = box_get_text(s, line_buf, MAX_LINE_SIZE, NULL, box);
             
             len = unicode_to_glyphs(glyphs, NULL, MAX_LINE_SIZE, line_buf, len, 
                                     box->embedding_level & 1);
@@ -2384,14 +2577,13 @@ typedef struct CSSCursorState {
     CSSContext ctx;
     CSSRect cursor_pos;
     CSSBox *box;
-    CSSState props;
     int x0, y0;
     int dirc;
     int offset;
 } CSSCursorState;
 
 static int css_get_cursor_func(void *opaque, 
-                               CSSBox *box, CSSState *props, int x0, int y0)
+                               CSSBox *box, int x0, int y0)
 {
     CSSCursorState *s = opaque;
     unsigned int line_buf[MAX_LINE_SIZE];
@@ -2401,7 +2593,9 @@ static int css_get_cursor_func(void *opaque,
     int posc, x, i, len, w, eol;
     QEditScreen *scr = s->ctx.screen;
     QEFont *font;
+    CSSState *props;
 
+    props = box->props;
     /* XXX: cannot put cursor in empty box */
     if (box->height == 0 || box->content_type != CSS_CONTENT_TYPE_BUFFER)
         return 0;
@@ -2426,7 +2620,7 @@ static int css_get_cursor_func(void *opaque,
     }
     
     /* get the text and get the cursor position */
-    len = box_get_text(&s->ctx, line_buf, MAX_LINE_SIZE, offsets, box, props);
+    len = box_get_text(&s->ctx, line_buf, MAX_LINE_SIZE, offsets, box);
     offsets[len] = box->u.buffer.end;
     
     for(i=0;i<len;i++) {
@@ -2454,7 +2648,6 @@ static int css_get_cursor_func(void *opaque,
     /* cursor found : give its position */
  found:
     s->box = box;
-    s->props = *props;
     s->x0 = x0;
     s->y0 = y0;
     s->cursor_pos.x1 = x0 + x;
@@ -2466,7 +2659,7 @@ static int css_get_cursor_func(void *opaque,
 }
 
 int css_get_cursor_pos(CSSContext *s, CSSBox *box, 
-                       CSSBox **box_ptr, CSSState *props, int *x0_ptr, int *y0_ptr,
+                       CSSBox **box_ptr, int *x0_ptr, int *y0_ptr,
                        CSSRect *cursor_ptr, int *dir_ptr, 
                        int offset, int x0, int y0)
 {
@@ -2479,8 +2672,6 @@ int css_get_cursor_pos(CSSContext *s, CSSBox *box,
         *dir_ptr = cursor_state.dirc;
         if (box_ptr)
             *box_ptr = cursor_state.box;
-        if (props)
-            *props = cursor_state.props;
         if (x0_ptr)
             *x0_ptr = cursor_state.x0;
         if (y0_ptr)
@@ -2492,42 +2683,39 @@ int css_get_cursor_pos(CSSContext *s, CSSBox *box,
 }
 
 static int css_box_iterate_recurse(CSSContext *s, 
-                                   CSSBox *box, CSSState *props_parent,
+                                   CSSBox *box,
                                    int x_parent, int y_parent, void *opaque,
                                    CSSIterateFunc iterate_func)
 {
     int x0, y0;
-    CSSState props1, *props = &props1;
     CSSBox *tt;
 
-    css_eval(s, props, box, props_parent);
     x0 = x_parent + box->x;
     y0 = y_parent + box->y;
 
     if (box->content_type == CSS_CONTENT_TYPE_CHILDS) {
         tt = box->u.child.first;
         while (tt) {
-            if (css_box_iterate_recurse(s, tt, props, x0, y0, opaque, iterate_func))
+            if (css_box_iterate_recurse(s, tt, x0, y0, opaque, iterate_func))
                 return 1;
             tt = tt->next;
         }
     } else if (box->content_type == CSS_CONTENT_TYPE_BUFFER) {
-        return iterate_func(opaque, box, props, x0, y0);
+        return iterate_func(opaque, box, x0, y0);
     }
     return 0;
 }
 
-int css_box_iterate(CSSContext *s, CSSBox *box, int x_parent, int y_parent, void *opaque, 
+int css_box_iterate(CSSContext *s, CSSBox *box, 
+                    int x_parent, int y_parent, void *opaque, 
                     CSSIterateFunc iterate_func)
 {
-    CSSState props1, *props = &props1;
-
-    set_default_props(s, props);
-    return css_box_iterate_recurse(s, box, props, x_parent, y_parent, opaque, iterate_func);
+    return css_box_iterate_recurse(s, box, x_parent, y_parent, 
+                                   opaque, iterate_func);
 }
 
 /* return the offset of the closest char of x position.  */
-int css_get_offset_pos(CSSContext *s, CSSBox *box, CSSState *props, int xc, int dir)
+int css_get_offset_pos(CSSContext *s, CSSBox *box, int xc, int dir)
 {
     unsigned int line_buf[MAX_LINE_SIZE];
     unsigned int glyphs[MAX_LINE_SIZE];
@@ -2535,11 +2723,13 @@ int css_get_offset_pos(CSSContext *s, CSSBox *box, CSSState *props, int xc, int 
     unsigned int char_to_glyph_pos[MAX_LINE_SIZE];
     int x, d, dmin, posc, len, i, w;
     QEFont *font;
+    CSSState *props;
 
     assert (box->content_type == CSS_CONTENT_TYPE_BUFFER);
+    props = box->props;
     
     /* get the text and get the cursor position */
-    len = box_get_text(s, line_buf, MAX_LINE_SIZE, offsets, box, props);
+    len = box_get_text(s, line_buf, MAX_LINE_SIZE, offsets, box);
     len = unicode_to_glyphs(glyphs, char_to_glyph_pos, MAX_LINE_SIZE, 
                             line_buf, len, box->embedding_level & 1);
         
@@ -2604,7 +2794,11 @@ void css_dump_box(CSSBox *box, int level)
 
     for(i=0;i<level;i++) 
         printf(" ");
-    tag = box->tag ? box->tag->str : "ANONYMOUS";
+    if (box->tag == CSS_ID_NIL) {
+        tag = "anon";
+    } else {
+        tag = css_ident_str(box->tag);
+    }
     printf("<%s x=%d y=%d w=%d h=%d el=%d>\n", 
            tag, box->x, box->y, box->width, box->height, box->embedding_level);
 
@@ -2653,7 +2847,7 @@ void css_dump(CSSBox *box)
 /* create a new box.
    WARNING: the tag and the attributes are freed when the box is deleted 
  */
-CSSBox *css_new_box(CSSIdent *tag, CSSAttribute *attrs)
+CSSBox *css_new_box(CSSIdent tag, CSSAttribute *attrs)
 {
     CSSBox *box;
 
@@ -2694,11 +2888,9 @@ void css_delete_box(CSSBox *box)
             css_delete_box(box->u.child.first);
         }
         box1 = box->next;
-        css_free_ident(box->tag);
         a = box->attrs;
         while (a != NULL) {
             a1 = a->next;
-            css_free_ident(a->attr);
             free(a);
             a = a1;
         }
@@ -2743,12 +2935,35 @@ void css_set_child_box(CSSBox *parent_box, CSSBox *box)
     box->parent = parent_box;
 }
 
-void css_new_ctx(CSSContext *s, 
-                 CSSStyleSheet *style_sheet,
-                 QEditScreen *screen,
-                 EditBuffer *b)
+/* if 'box' is not a box suitable to have child, transform it into a
+   such a box */
+void css_make_child_box(CSSBox *box)
 {
-    s->style_sheet = style_sheet;
+    CSSBox *box1;
+
+    if (box->content_type != CSS_CONTENT_TYPE_CHILDS) {
+        /* the box already contains text : we create a subbox cloning the parent box */
+        box1 = css_new_box(CSS_ID_NIL, NULL);
+        box1->u.buffer.start = box->u.buffer.start;
+        box1->u.buffer.end = box->u.buffer.end;
+        box1->content_type = box->content_type;
+        box->content_type = CSS_CONTENT_TYPE_CHILDS;
+        box->u.child.first = box1;
+        box->u.child.last = box1;
+        box1->parent = box;
+    }
+}
+
+CSSContext *css_new_document(QEditScreen *screen,
+                             EditBuffer *b)
+{
+    CSSContext *s;
+
+    s = malloc(sizeof(CSSContext));
+    if (!s)
+        return NULL;
+    memset(s, 0, sizeof(CSSContext));
+    s->style_sheet = NULL;
     s->screen = screen;
     s->b = b;
     s->media = screen->media; /* we copy it so that it can be changed
@@ -2760,4 +2975,28 @@ void css_new_ctx(CSSContext *s,
         s->px_size = (int)(CSS_SCREEN_PX_SIZE * CSS_LENGTH_FRAC_BASE);
         s->dots_per_inch = CSS_SCREEN_DPI;
     }
+    return s;
+}
+
+void css_delete_document(CSSContext *s)
+{
+    int i;
+    CSSState *props, *props_next;
+
+    for(i=0;i<PROPS_HASH_SIZE;i++) {
+        for(props = s->hash_props[i]; props != NULL; props = props_next) {
+            props_next = props->hash_next;
+            free_props(props);
+        }
+    }
+    if (s->style_sheet) {
+        css_free_style_sheet(s->style_sheet);
+    }
+    free(s);
+}
+
+/* must be called before using any css functions */
+void css_init(void)
+{
+    css_init_idents();
 }

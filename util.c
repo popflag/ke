@@ -470,7 +470,7 @@ int css_get_color(int *color_ptr, const char *p)
         def++;
     }
     
-    rgba[3] = 0;
+    rgba[3] = 0xff;
     if (isxdigit(*p)) {
         goto parse_num;
     } else if (*p == '#') {

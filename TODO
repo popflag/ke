@@ -16,20 +16,15 @@ HTML TODO:
 
 - add selection display (with CSS style) as in text mode.
 
-- add <BR> support with CSS property 'content:'
+- OPTIMIZE eb_nextc et al (big speed improvement).
 
-- add more HTML -> CSS rules
+- add more HTML -> CSS rules (ALT for images, ...)
 
 - XML text edit mode (minimum = colorize)
 
-- add XML error log (*error* buffer with auto flush at each parsing stage) 
-
 - polish end of line offset support.
 
-- store absolute pos and properties (via references to save space) in
-  each box (big speed improvement).
-
-- OPTIMIZE eb_nextc et al (also big speed improvement).
+- store absolute pos each box.
 
 - better float handling
 

@@ -50,7 +50,7 @@ int main(int argc, char **argv)
         /* add separator if needed */
         if (got_space && isalnum(c) && isalnum(last_c))
             putchar(' ');
-        if (c == '\"' || c == '\'')
+        if (c == '\"' || c == '\'' || c == '\\')
             putchar('\\');
         putchar(c);
         last_c = c;

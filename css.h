@@ -42,8 +42,10 @@ enum CSSProperties {
 #define CSS_FONT_STYLE_NORMAL 0
 #define CSS_FONT_STYLE_ITALIC 1
     CSS_font_weight,
-#define CSS_FONT_WEIGHT_NORMAL 0
-#define CSS_FONT_WEIGHT_BOLD   1
+#define CSS_FONT_WEIGHT_NORMAL  0
+#define CSS_FONT_WEIGHT_BOLD    1
+#define CSS_FONT_WEIGHT_BOLDER  2
+#define CSS_FONT_WEIGHT_LIGHTER 3
     CSS_font_size,
     CSS_text_decoration,
 #define CSS_TEXT_DECORATION_NONE       0
@@ -138,6 +140,7 @@ enum CSSProperties {
 #define CSS_POSITION_RELATIVE   1
 #define CSS_POSITION_ABSOLUTE   2
 #define CSS_POSITION_FIXED      3
+    CSS_content,
     NB_PROPERTIES,
 };
 
@@ -166,6 +169,7 @@ typedef struct CSSPropertyDef {
 #define CSS_TYPE_BORDER_STYLE  0x00000004  
 #define CSS_TYPE_FONT_FAMILY   0x00000005
 #define CSS_TYPE_BORDER_ALL    0x00000006 /* border multiple types */
+#define CSS_TYPE_STRING        0x00000007
 } CSSPropertyDef;
 
 extern const CSSPropertyDef css_properties[NB_PROPERTIES];
@@ -200,6 +204,9 @@ extern const CSSPropertyDef css_properties[NB_PROPERTIES];
 #define CSS_UNIT_PT         8
 #define CSS_UNIT_PC         9
 
+/* horrible, but simple: we store EOL content (\A) as this value */
+#define CSS_CONTENT_EOL     0x01
+
 typedef union CSSPropertyValue {
     struct {
         int val;
@@ -215,30 +222,32 @@ typedef struct CSSProperty {
 } CSSProperty;
 
 /* CSS identifier handling */
-typedef struct CSSIdent {
-    int count;
-    struct CSSIdent *hash_next;
-    char str[1];
+typedef enum CSSIdent {
+    CSS_ID_NIL = 0,
+    CSS_ID_ALL = 1,    /* '*' ident */
+#define CSSID(id) CSS_ID_ ## id,
+#include "cssid.h"
+#undef CSSID
 } CSSIdent;
 
-CSSIdent *css_find_ident(const char *str);
-CSSIdent *css_new_ident(const char *str);
-void css_free_ident(CSSIdent *p);
+typedef struct CSSIdentEntry {
+    CSSIdent id;
+    struct CSSIdentEntry *hash_next;
+    char str[1];
+} CSSIdentEntry;
 
-static inline void css_use_ident(CSSIdent *p)
-{
-    p->count++;
-}
+const char *css_ident_str(CSSIdent id);
+CSSIdent css_new_ident(const char *str);
 
-static inline unsigned int css_hash_ident(CSSIdent *p, unsigned int hash_size)
+static inline unsigned int css_hash_ident(CSSIdent id, unsigned int hash_size)
 {
-    return (unsigned int)p % hash_size;
+    return (unsigned int)id % hash_size;
 }
 
 /* tag attribute handling */
 
 typedef struct CSSAttribute {
-    CSSIdent *attr;
+    CSSIdent attr;
     struct CSSAttribute *next;
     char value[1];
 } CSSAttribute;
@@ -246,9 +255,11 @@ typedef struct CSSAttribute {
 /* css box definition (most important data structure) */
 
 struct CSSBox {
-    CSSIdent *tag;         /* tag name of the box, may be NULL for anonymous box */
+    CSSIdent tag;          /* tag name of the box, may be CSS_ID_NIL
+                              for anonymous box */
     CSSAttribute *attrs;   /* attributes (may be NULL) */
     CSSProperty *properties;  /* explicit properties */
+    struct CSSState *props;          /* computed properties for this box */
     struct CSSBox *next; /* next box at same level */
     /* bounding box of the draw primitives of the box and all its
        childs */
@@ -317,13 +328,16 @@ typedef struct CSSState {
     int border_spacing_vertical;
     int line_height;
     int position;
+    /* after hash_next, no hashing or bulk comparisons are done */
+    struct CSSState *hash_next;
+    char *content;
 } CSSState;
 
 /* style sheet handling */
 
 typedef struct CSSStyleSheetAttributeEntry {
     struct CSSStyleSheetAttributeEntry *next;
-    CSSIdent *attr;        /* attribute */
+    CSSIdent attr;        /* attribute */
     unsigned char op;
 #define CSS_ATTR_OP_SET      0
 #define CSS_ATTR_OP_EQUAL    1
@@ -350,9 +364,11 @@ typedef struct CSSSimpleSelector {
     /* pseudo elements */
 #define CSS_PCLASS_FIRST_LINE   0x0040
 #define CSS_PCLASS_FIRST_LETTER 0x0080
+#define CSS_PCLASS_BEFORE       0x0100
+#define CSS_PCLASS_AFTER        0x0200
 
-    CSSIdent *tag;      /* selection tag, '*' means all */
-    CSSIdent *tag_id;   /* id */
+    CSSIdent tag;      /* selection tag, CSS_ID_ALL means all */
+    CSSIdent tag_id;   /* id */
     CSSStyleSheetAttributeEntry *attrs; /* attribute list */
     struct CSSSimpleSelector *next; /* next selector operation */
 } CSSSimpleSelector;
@@ -382,6 +398,9 @@ void css_merge_style_sheet(CSSStyleSheet *s, CSSStyleSheet *a);
 
 struct CSSContext;
 
+#define PROPS_HASH_SIZE 521
+#define PROPS_SIZE ((int)&((CSSState *)0)->hash_next)
+
 typedef struct CSSContext {
     CSSStyleSheet *style_sheet;
     QEditScreen *screen;
@@ -394,34 +413,37 @@ typedef struct CSSContext {
     CSSRect bg_rect; /* temporary for css_display */
     CSSAbortFunc *abort_func;
     void *abort_opaque;
+    /* css attributes for the boxes are shared here */
+    CSSState *hash_props[PROPS_HASH_SIZE]; 
+    int nb_props; /* statistics */
 } CSSContext;
 
-void css_new_ctx(CSSContext *s, 
-                 CSSStyleSheet *style_sheet,
-                 QEditScreen *screen,
-                 EditBuffer *b);
+void css_init(void);
+CSSContext *css_new_document(QEditScreen *screen,
+                             EditBuffer *b);
+void css_delete_document(CSSContext *s);
+
+int css_compute(CSSContext *s, CSSBox *box);
 int css_layout(CSSContext *s, CSSBox *box, int width,
                CSSAbortFunc *abort_func, void *abort_opaque);
 void css_display(CSSContext *s, CSSBox *box, 
                  CSSRect *clip_box, int dx, int dy);
 int box_get_text(CSSContext *s,
                  unsigned int *line_buf, int max_size, 
-                 int *offsets,
-                 CSSBox *box, CSSState *props);
+                 int *offsets, CSSBox *box);
 int css_get_cursor_pos(CSSContext *s, CSSBox *box, 
-                       CSSBox **box_ptr, CSSState *props, int *x0_ptr, int *y0_ptr,
+                       CSSBox **box_ptr, int *x0_ptr, int *y0_ptr,
                        CSSRect *cursor_ptr, int *dir_ptr, 
                        int offset, int x0, int y0);
-int css_get_offset_pos(CSSContext *s, CSSBox *box, CSSState *props, int xc, int dir);
+int css_get_offset_pos(CSSContext *s, CSSBox *box, int xc, int dir);
 
-typedef int (*CSSIterateFunc)(void *opaque, CSSBox *box, CSSState *props,
-                             int x0, int y0);
+typedef int (*CSSIterateFunc)(void *opaque, CSSBox *box, int x0, int y0);
 int css_box_iterate(CSSContext *s, CSSBox *box, int x_parent, int y_parent, void *opaque, 
                     CSSIterateFunc iterate_func);
 
 
 /* box tree handling */
-CSSBox *css_new_box(CSSIdent *tag, CSSAttribute *attrs);
+CSSBox *css_new_box(CSSIdent tag, CSSAttribute *attrs);
 CSSBox *css_add_box(CSSBox *parent_box, CSSBox *box);
 void css_delete_box(CSSBox *box);
 void css_set_text_buffer(CSSBox *box,
@@ -451,3 +473,6 @@ CSSBox *xml_parse_buffer(EditBuffer *b, int offset_start, int offset_end,
 int find_entity(const char *str);
 const char *find_entity_str(int code);
 #endif
+
+/* XXX: suppress that */
+void html_error(int line_num, const char *fmt, va_list ap);

@@ -67,7 +67,7 @@ CONFIG_DLL=
 EXE=.exe
 endif
 
-QE_VERSION=0.3pre8
+QE_VERSION=0.3pre9
 
 DEFINES+=-DQE_VERSION=\"$(QE_VERSION)\"
 
@@ -178,7 +178,7 @@ force:
 FILES=Changelog COPYING README TODO qe.1 config.eg \
 Makefile qe.tcc qemacs.spec \
 cfb.h hex.c charset.c html.c qe.c htmlent.h qe.h tty.c \
-css.c indic.c unicode_join.c css.h input.c qeconfig.h \
+css.c cssid.h indic.c unicode_join.c css.h input.c qeconfig.h \
 cssparse.c qeend.c unihex.c arabic.c csstoqe.c kmaptoqe.c util.c \
 bufed.c default_style.c qestyles.h x11.c buffer.c ligtoqe.c \
 qfribidi.c c_mode.c dired.c list.c qfribidi.h cfb.c \

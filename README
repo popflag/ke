@@ -87,6 +87,24 @@ dynamically linked. Most of qemacs features are in fact statically
 linked plugins.
 
 ----------------------------------------------------------
+                     HTML/CSS
+----------------------------------------------------------
+
+The HTML/CSS renderer has the following features and known
+limitations:
+
+- The parse errors are written in buffer '*xml-error*'.
+- CSS2 support (some limitations, but sufficient for simple documents
+  editing): can use <STYLE> tag and STYLE attribute in tags.
+- Table support with only 'fixed' layout algorithm.
+- 'tty' and 'screen' CSS2 medias are supported.
+- Bidirectionnal UTF8 support needs testing.
+- Cannot load external resources (e.g. style sheets) from other files.
+- No image handling (only a rectangle is drawn).
+- No javascript.
+- No frames.
+
+----------------------------------------------------------
                      VT100 UTF8 Howto
 ----------------------------------------------------------
 

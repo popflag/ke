@@ -1,3 +1,9 @@
+version 0.3pre9:
+
+- css: faster properties handling, added 'content' property and pseudo
+  selectors, better identifier handling.
+- html: added error buffer '*xml-error*'.
+
 version 0.3pre8:
 
 - added help (Ctrl-h ...)
