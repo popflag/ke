@@ -16,19 +16,11 @@
  * License along with this library; if not, write to the Free Software
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
-#include <stdlib.h>
-#include <stdio.h>
-#include <stdarg.h>
-#include <string.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <ctype.h>
-#include <signal.h>
-#include <sys/stat.h>
-#include <sys/time.h>
-
 #include "qe.h"
 #include "qfribidi.h"
+#ifdef CONFIG_DLL
+#include <dlfcn.h>
+#endif
 
 static int (*__initcall_first)(void) __init_call = NULL;
 static void (*__exitcall_first)(void) __exit_call = NULL;
@@ -44,7 +36,9 @@ void do_end_macro(EditState *s);
 ModeSavedData *generic_mode_save_data(EditState *s);
 void generic_text_display(EditState *s);
 static void display1(DisplayState *s);
+#ifndef CONFIG_TINY
 static void save_selection(void);
+#endif
 
 QEmacsState qe_state;
 static ModeDef *first_mode = NULL;
@@ -166,6 +160,9 @@ static void qe_register_binding2(int key,
     } else if (key >= KEY_CTRLXRET(0) && key <= KEY_CTRLXRET(0xff)) {
         keys[nb_keys++] = KEY_CTRL('x');
         keys[nb_keys++] = KEY_RET;
+        keys[nb_keys++] = key & 0xff;
+    } else if (key >= KEY_CTRLH(0) && key <= KEY_CTRLH(0xff)) {
+        keys[nb_keys++] = KEY_CTRL('h');
         keys[nb_keys++] = key & 0xff;
     } else {
         keys[nb_keys++] = key;
@@ -752,6 +749,7 @@ void text_move_left_right_visual(EditState *s, int dir)
 }
 
 /* mouse get cursor func */
+#ifndef CONFIG_TINY
 
 /* called each time the cursor could be displayed */
 typedef struct {
@@ -822,7 +820,14 @@ void text_mouse_goto(EditState *s, int x, int y)
     /* activate window (need more ideas for popups) */
     if (!(s->flags & WF_POPUP))
         qs->active_window = s;
+    if (s->mouse_force_highlight)
+        s->force_highlight = 1;
 }
+#else
+void text_mouse_goto(EditState *s, int x, int y)
+{
+}
+#endif
 
 int to_hex(int key)
 {
@@ -1231,10 +1236,13 @@ void display_mode_line(EditState *s)
 static void apply_style(QEStyleDef *style, int style_index)
 {
     QEStyleDef *s;
+#ifndef WIN32
     if (style_index & QE_STYLE_TTY) {
         style->fg_color = tty_colors[TTY_GET_FG(style_index)];
         style->bg_color = tty_colors[TTY_GET_BG(style_index)];
-    } else {
+    } else 
+#endif
+    {
         s = &qe_styles[style_index];
         if (s->fg_color != COLOR_TRANSPARENT)
             style->fg_color = s->fg_color;
@@ -2033,34 +2041,11 @@ static int bidir_compute_attributes(TypeLink *list_tab, int max_size,
 }
 #endif
 
+#ifndef CONFIG_TINY
 /************************************************************/
 /* colorization handling */
 /* NOTE: only one colorization mode can be selected at a time for a
    buffer */
-
-/* get the line starting at offset 'offset' */
-int eb_get_line(EditBuffer *b, unsigned int *buf, int buf_size,
-                int *offset_ptr)
-{
-    int c;
-    unsigned int *buf_ptr, *buf_end;
-    int offset;
-    
-    offset = *offset_ptr;
-
-    /* record line */
-    buf_ptr = buf;
-    buf_end = buf + buf_size;
-    for(;;) {
-        c = eb_nextc(b, offset, &offset);
-        if (c == '\n')
-            break;
-        if (buf_ptr < buf_end)
-            *buf_ptr++ = c;
-    }
-    *offset_ptr = offset;
-    return buf_ptr - buf;
-}
 
 /* Gets the colorized line beginning at 'offset'. Its length
    excluding '\n' is returned */
@@ -2139,18 +2124,29 @@ static void colorize_callback(EditBuffer *b,
 
 void set_colorize_func(EditState *s, ColorizeFunc colorize_func)
 {
-    /* invalidate the previous states */
+    /* invalidate the previous states & free previous colorizer */
     eb_free_callback(s->b, colorize_callback, s);
     free(s->colorize_states);
     s->colorize_states = NULL;
     s->colorize_nb_lines = 0;
     s->colorize_nb_valid_lines = 0;
     s->colorize_max_valid_offset = MAXINT;
-
-    eb_add_callback(s->b, colorize_callback, s);
-    s->colorize_func = colorize_func;
+    s->get_colorized_line_func = NULL;
+    s->colorize_func = NULL;
+    
+    if (colorize_func) {
+        eb_add_callback(s->b, colorize_callback, s);
+        s->get_colorized_line_func = get_colorized_line;
+        s->colorize_func = colorize_func;
+    }
 }
                           
+#else
+void set_colorize_func(EditState *s, ColorizeFunc colorize_func)
+{
+}
+#endif
+
 #define RLE_EMBEDDINGS_SIZE    128
 #define COLORED_MAX_LINE_SIZE  256
 
@@ -2214,19 +2210,11 @@ int text_display(EditState *s, DisplayState *ds, int offset)
     }
 
     /* colorize */
-    if (s->colorize_func) {
-        colored_nb_chars = get_colorized_line(s, colored_chars, 
-                                              COLORED_MAX_LINE_SIZE, 
-                                              offset, line_num);
-    } else 
-#ifdef CONFIG_ALL_MODES
-    if (s->shell_colorize) {
-        colored_nb_chars = shell_get_colorized_line(s, colored_chars, 
-                                                    COLORED_MAX_LINE_SIZE, 
-                                                    offset);
-    } else 
-#endif
-    {
+    if (s->get_colorized_line_func) {
+        colored_nb_chars = s->get_colorized_line_func(s, colored_chars, 
+                                                      COLORED_MAX_LINE_SIZE, 
+                                                      offset, line_num);
+    } else {
         colored_nb_chars = 0;
     }
     
@@ -2429,7 +2417,9 @@ void exec_command(EditState *s, CmdDef *d, int argval)
             if (d->action.ES != do_backspace)
                 s->compose_len = 0;
         }
+#ifndef CONFIG_TINY
         save_selection();
+#endif
 
         switch(d->proto) {
         case CMD_ES:
@@ -2507,7 +2497,7 @@ void edit_display(QEmacsState *qs)
     /* first display popups and minibuf */
     has_popups = 0;
     for(s = qs->first_window; s != NULL; s = s->next_window) {
-        if ((s->flags & WF_POPUP)) {
+        if (s->flags & WF_POPUP) {
             window_display(s);
             has_popups = 1;
         } else if (s->minibuf) {
@@ -2528,7 +2518,25 @@ void do_universal_argument(EditState *s)
     /* nothing is done there (see edit_loop()) */
 }
 
-int edit_loop(QEmacsState *qs)
+static const char *keys_to_str(char *buf, int buf_size, 
+                               unsigned int *keys, int nb_keys)
+{
+    char buf1[64];
+    int i;
+
+    buf[0] = '\0';
+    for(i=0;i<nb_keys;i++) {
+        keytostr(buf1, sizeof(buf1), keys[i]);
+        if (i != 0)
+            pstrcat(buf, buf_size, " ");
+        pstrcat(buf, buf_size, buf1);
+    }
+    return buf;
+}
+
+/* if describe_key is true, then show key pressed for describe key
+   briefly command */
+static int edit_loop1(QEmacsState *qs, int describe_key)
 {
     EditState *s;
     int key, nb_keys, len, ret;
@@ -2554,9 +2562,8 @@ int edit_loop(QEmacsState *qs)
             key = get_key(&global_screen);
             keys[nb_keys++] = key;
             s = qs->active_window;
-            if (!s->minibuf) {
+            if (!s->minibuf)
                 put_status(s, "");
-            }
 
             /* special case for escape : we transform it as meta so
                that unix users are happy ! */
@@ -2615,7 +2622,7 @@ int edit_loop(QEmacsState *qs)
             } else if (nb_keys == kd->nb_keys) {
             exec_cmd:
                 d = kd->cmd;
-                if (d->action.ES == do_universal_argument) {
+                if (d->action.ES == do_universal_argument && !describe_key) {
                     /* special handling for universal argument */
                     is_universal_arg = 1;
                     noargval = noargval * 4;
@@ -2628,7 +2635,14 @@ int edit_loop(QEmacsState *qs)
                             argval = argval * sign;
                         }
                     }
-                    exec_command(s, d, argval);
+                    if (describe_key) {
+                        char buf1[128];
+                        put_status(s, "%s runs the command %s", 
+                                   keys_to_str(buf1, sizeof(buf1), keys, nb_keys),
+                                   d->name);
+                    } else {
+                        exec_command(s, d, argval);
+                    }
                     break;
                 }
             }
@@ -2646,12 +2660,19 @@ int edit_loop(QEmacsState *qs)
                 put_status(s, buf);
             }
         }
+        if (describe_key)
+            return 0;
         ret = qs->abort;
         if (ret) {
             qs->abort = 0;
             return ret;
         }
     }
+}
+
+int edit_loop(QEmacsState *qs)
+{
+    return edit_loop1(qs, 0);
 }
 
 /* Print in latin 1 charset */
@@ -2886,12 +2907,13 @@ void buffer_completion(StringArray *cs, const char *input)
     }
 }
 
-static int qsort_strcmp(const void *p1, const void *p2)
+static int completion_sort_func(const void *p1, const void *p2)
 {
-    return strcmp(*(const char **)p1, *(const char **)p2);
+    StringItem *item1 = *(StringItem **)p1;
+    StringItem *item2 = *(StringItem **)p2;
+    return strcmp(item1->str, item2->str);
 }
 
-static EditBuffer *completion_popup_buffer;
 static EditState *completion_popup_window;
 static CompletionFunc completion_function;
 
@@ -2903,7 +2925,6 @@ void do_completion(EditState *s)
     int len, count, i, match_len, c;
     StringArray cs;
     StringItem **outputs;
-    EditBuffer *b;
     EditState *e;
     int w, h, h1, w1;
 
@@ -2918,7 +2939,7 @@ void do_completion(EditState *s)
 #if 0
     printf("count=%d\n", count);
     for(i=0;i<count;i++)
-        printf("out[%d]=%s\n", i, outputs[i]);
+        printf("out[%d]=%s\n", i, outputs[i]->str);
 #endif
     /* no completion ? */
     if (count == 0)
@@ -2944,38 +2965,44 @@ void do_completion(EditState *s)
             /* if more than one match, then display them in a new popup
                buffer */
             if (!completion_popup_window) {
-                b = eb_new("*completion*", BF_READONLY);
+                EditBuffer *b;
+                b = eb_new("*completion*", BF_SYSTEM | BF_READONLY);
                 w1 = qs->screen->width;
                 h1 = qs->screen->height - qs->status_height;
                 w = (w1 * 3) / 4;
                 h = (h1 * 3) / 4;
                 e = edit_new(b, (w1 - w) / 2, (h1 - h) / 2, w, h, 
                              WF_POPUP);
+                /* set list mode */
+                do_set_mode(e, &list_mode, NULL);
                 do_refresh(e);
                 completion_popup_window = e;
-                completion_popup_buffer = b;
             }
         }
-        if (completion_popup_buffer) {
-            b = completion_popup_buffer;
-            /* output matches */
+        if (completion_popup_window) {
+            EditBuffer *b = completion_popup_window->b;
+            /* modify the list with the current matches */
+            qsort(outputs, count, sizeof(StringItem *), completion_sort_func);
             eb_delete(b, 0, b->total_size);
-            eb_printf(b, 
-                      "Press prior or next to scroll in this completion buffer\n\n");
-            qsort(outputs, count, sizeof(char *), qsort_strcmp);
             for(i=0;i<count;i++) {
-                eb_printf(b, "%s\n", outputs[i]->str);
+                eb_printf(b, " %s", outputs[i]->str);
+                if (i != count - 1)
+                    eb_printf(b, "\n");
             }
+            completion_popup_window->mouse_force_highlight = 1;
+            completion_popup_window->force_highlight = 0;
+            completion_popup_window->offset = 0;
         }
     }
  the_end:
     free_strings(&cs);
 }
 
-/* scroll in history popup */
+/* scroll in completion popup */
 void minibuf_complete_scroll_up_down(EditState *s, int dir)
 {
     if (completion_popup_window) {
+        completion_popup_window->force_highlight = 1;
         do_scroll_up_down(completion_popup_window, dir);
     }
 }
@@ -2984,13 +3011,29 @@ static StringArray *minibuffer_history;
 static int minibuffer_history_index;
 static int minibuffer_history_saved_offset;
 
+static void set_minibuffer_str(EditState *s, const char *str)
+{
+    int len;
+    eb_delete(s->b, 0, s->b->total_size);
+    len = strlen(str);
+    eb_write(s->b, 0, (u8 *)str, len);
+    s->offset = len;
+}
+
 void do_history(EditState *s, int dir)
 {
     QEmacsState *qs = &qe_state;
     StringArray *hist = minibuffer_history;
-    int index, len;
+    int index;
     char *str;
     char buf[1024];
+    
+    /* if completion visible, move in it */
+    if (completion_popup_window) {
+        completion_popup_window->force_highlight = 1;
+        do_up_down(completion_popup_window, dir);
+        return;
+    }
 
     if (!hist)
         return;
@@ -3006,18 +3049,25 @@ void do_history(EditState *s, int dir)
     /* insert history text */
     minibuffer_history_index = index;
     str = hist->items[index]->str;
-    eb_delete(s->b, 0, s->b->total_size);
-    len = strlen(str);
-    eb_write(s->b, 0, str, len);
+    set_minibuffer_str(s, str);
     if (index == hist->nb_items - 1) {
         s->offset = minibuffer_history_saved_offset;
-    } else {
-        s->offset = len;
     }
 }
 
 void do_minibuffer_exit(EditState *s)
 {
+    /* if completion is activated, then select current file only if
+       the selection is highlighted */
+    if (completion_popup_window && 
+        completion_popup_window->force_highlight) {
+        int offset;
+        char buf[1024];
+        offset = list_get_offset(completion_popup_window);
+        eb_get_strline(completion_popup_window->b, buf, sizeof(buf), &offset);
+        if (buf[0] != '\0')
+            set_minibuffer_str(s, buf + 1);
+    }
     qe_state.abort = 1;
 }
 
@@ -3043,7 +3093,6 @@ int edit_line(char *buf, int buf_size, const char *input,
     saved_active = qs->active_window;
     qs->active_window = s;
 
-    completion_popup_buffer = NULL;
     completion_popup_window = NULL;
     completion_function = completion_func;
     minibuffer_history = hist;
@@ -3055,9 +3104,10 @@ int edit_line(char *buf, int buf_size, const char *input,
     ret = edit_loop(qs);
     
     /* remove completion popup if present */
-    if (completion_popup_buffer) {
+    if (completion_popup_window) {
+        EditBuffer *b = completion_popup_window->b;
         edit_close(completion_popup_window);
-        eb_free(completion_popup_buffer);
+        eb_free(b);
         do_refresh(s);
     }
 
@@ -3084,6 +3134,86 @@ int edit_line(char *buf, int buf_size, const char *input,
     } else
         return len;
 }
+
+/* less like mode */
+void do_less_quit(EditState *s)
+{
+    qe_state.abort = 2;
+}
+
+ModeDef less_mode;
+
+/* show a popup on a readonly buffer */
+void show_popup(EditBuffer *b)
+{
+    EditState *s, *saved_active;
+    QEmacsState *qs = &qe_state;
+    int w, h, w1, h1;
+    
+    /* XXX: generic function to open popup ? */
+    w1 = qs->screen->width;
+    h1 = qs->screen->height - qs->status_height;
+    w = (w1 * 4) / 5;
+    h = (h1 * 3) / 4;
+
+    s = edit_new(b, (w1 - w) / 2, (h1 - h) / 2, w, h, 
+                 WF_POPUP);
+    do_set_mode(s, &less_mode, NULL);
+    do_refresh(s);
+    s->wrap = WRAP_TRUNCATE;
+
+    saved_active = qs->active_window;
+    qs->active_window = s;
+
+    edit_loop(qs);
+    
+    edit_close(s);
+    do_refresh(s);
+
+    /* restore active window */
+    qs->active_window = saved_active;
+}
+
+#ifndef CONFIG_TINY
+/* insert a window to the left. Close all windows which are totally
+   under it (XXX: should try to move them first */
+EditState *insert_window_left(EditBuffer *b, int width, int flags)
+{
+    QEmacsState *qs = &qe_state;
+    EditState *e, *e_next, *e_new;
+
+    for(e = qs->first_window; e != NULL; e = e_next) {
+        e_next = e->next_window;
+        if (e->minibuf) 
+            continue;
+        if (e->x2 <= width) {
+            edit_close(e);
+        } else if (e->x1 < width) {
+            e->x1 = width;
+        }
+    }
+     
+    e_new = edit_new(b, 0, 0, width, qs->height - qs->status_height, 
+                     flags | WF_RSEPARATOR);
+    do_refresh(qs->first_window);
+    return e_new;
+}
+
+/* return a window on the right of window 's' */
+EditState *find_window_right(EditState *s)
+{
+    QEmacsState *qs = &qe_state;
+    EditState *e;
+
+    for(e = qs->first_window; e != NULL; e = e->next_window) {
+        if (e->minibuf) 
+            continue;
+        if (e->x1 == s->x2)
+            return e;
+    }
+    return NULL;
+}
+#endif
 
 void do_insert_file(EditState *s)
 {
@@ -3353,14 +3483,45 @@ void do_quit(EditState *s)
     qs->abort = 2;
 }
 
-int eb_search(EditBuffer *b, int offset, int dir, u8 *buf, int size)
+
+#define SEARCH_FLAG_IGNORECASE 0x0001 
+#define SEARCH_FLAG_SMARTCASE  0x0002 /* case sensitive if upper case present */
+#define SEARCH_FLAG_WORD       0x0004
+
+/* XXX: OPTIMIZE ! */
+/* XXX: use UTF8 for words/chars ? */
+int eb_search(EditBuffer *b, int offset, int dir, u8 *buf, int size, 
+              int flags, CSSAbortFunc *abort_func, void *abort_opaque)
 {
     int total_size = b->total_size;
-    int i;
+    int i, c, lower_count, upper_count;
     unsigned char ch;
-    
-    if (size == 0)
+    u8 buf1[1024];
+
+    if (size == 0 || size >= sizeof(buf1))
         return -1;
+    
+    /* analyse buffer if smart case */
+    if (flags & SEARCH_FLAG_SMARTCASE) {
+        upper_count = 0;
+        lower_count = 0;
+        for(i=0;i<size;i++) {
+            c = buf[i];
+            lower_count += islower(c);
+            upper_count += isupper(c);
+        }
+        if (lower_count > 0 && upper_count == 0)
+            flags |= SEARCH_FLAG_IGNORECASE;
+    }
+
+    /* copy buffer */
+    for(i=0;i<size;i++) {
+        c = buf[i];
+        if (flags & SEARCH_FLAG_IGNORECASE) 
+            buf1[i] = toupper(c);
+        else
+            buf1[i] = c;
+    }
 
     if (dir < 0) {
         if (offset > (total_size - size))
@@ -3375,15 +3536,45 @@ int eb_search(EditBuffer *b, int offset, int dir, u8 *buf, int size)
             return -1;
         if (offset > (total_size - size))
             return -1;
+        /* search abort */
+        if ((offset & 0xfff) == 0) {
+            if (abort_func && abort_func(abort_opaque))
+                return -1;
+        }
 
+        /* search start of word */
+        if (flags & SEARCH_FLAG_WORD) {
+            if (offset == 0)
+                goto word_start_found;
+            eb_read(b, offset - 1, &ch, 1);
+            if (!isword(ch))
+                goto word_start_found;
+            else
+                continue;
+        }
+
+    word_start_found:
         i = 0;
         for(;;) {
             eb_read(b, offset + i, &ch, 1);
-            if (ch != buf[i])
-                break;
+            if (flags & SEARCH_FLAG_IGNORECASE) 
+                ch = toupper(ch);
+            if (ch != buf1[i])
+                    break;
             i++;
-            if (i == size)
+            if (i == size) {
+                /* check end of word */
+                if (flags & SEARCH_FLAG_WORD) {
+                    if (offset + size >= total_size)
+                        goto word_end_found;
+                    eb_read(b, offset + size, &ch, 1);
+                    if (!isword(ch))
+                        goto word_end_found;
+                    break;
+                }
+            word_end_found:
                 return offset;
+            }
         }
     }
 }
@@ -3404,17 +3595,33 @@ void usprintf(char **pp, const char *fmt, ...)
 #define SEARCH_LENGTH 80
 #define FOUND_TAG 0x80000000
 
+/* store last searched string */
+static unsigned int last_search_string[SEARCH_LENGTH];
+static int last_search_string_len = 0;
+
+int search_abort_func(void *opaque)
+{
+    if (fast_test_event_poll_flag) {
+        fast_test_event_poll_flag = 0;
+        return qe_idle_poll();
+    }
+    return 0;
+}
+
+/* XXX: handle busy */
 void do_isearch(EditState *s, int dir)
 {
-    int ch, i, len, hex_nibble, h;
+    int ch, i, len, hex_nibble, h, j;
     char ubuf[256], *uq;
     unsigned int search_string[SEARCH_LENGTH], v;
     u8 buf[2*SEARCH_LENGTH], *q; /* XXX: incorrect size */
     int pos, start_offset, found_offset, stack_ptr, search_offset;
-    
+    int search_flags, flags;
+
     pos = 0;
     start_offset = s->offset;
     stack_ptr = 0;
+    search_flags = SEARCH_FLAG_SMARTCASE;
     for(;;) {
         /* prepare the search bytes */
         q = buf;
@@ -3446,7 +3653,11 @@ void do_isearch(EditState *s, int dir)
             s->offset = start_offset;
             found_offset = -1;
         } else {
-            found_offset = eb_search(s->b, search_offset, dir, buf, len);
+            flags = search_flags;
+            if (s->hex_mode)
+                flags = 0;
+            found_offset = eb_search(s->b, search_offset, dir, buf, len, 
+                                     flags, search_abort_func, NULL);
             if (found_offset >= 0)
                 s->offset = found_offset + len;
         }
@@ -3455,6 +3666,16 @@ void do_isearch(EditState *s, int dir)
         uq = ubuf;
         if (found_offset < 0 && len > 0)
             usprintf(&uq, "Failing ");
+        if (s->hex_mode) {
+            usprintf(&uq, "hex ");
+        } else {
+            if (search_flags & SEARCH_FLAG_WORD)
+                usprintf(&uq, "word ");
+            if (search_flags & SEARCH_FLAG_IGNORECASE)
+                usprintf(&uq, "case-insensitive ");
+            else if (!(search_flags & SEARCH_FLAG_SMARTCASE))
+                usprintf(&uq, "case-sensitive ");
+        }
         usprintf(&uq, "I-search");
         if (dir < 0)
             usprintf(&uq, " backward");
@@ -3490,13 +3711,34 @@ void do_isearch(EditState *s, int dir)
         case KEY_CTRL('r'):
             dir = -1;
         addpos:
-            /* add the match position, if any */
-            if (pos < SEARCH_LENGTH && found_offset >= 0)
-                search_string[pos++] = FOUND_TAG | found_offset;
+            /* use last seached string if no input */
+            if (pos == 0) {
+                memcpy(search_string, last_search_string, 
+                       last_search_string_len * sizeof(unsigned int));
+                pos = last_search_string_len;
+            } else {
+                /* add the match position, if any */
+                if (pos < SEARCH_LENGTH && found_offset >= 0)
+                    search_string[pos++] = FOUND_TAG | found_offset;
+            }
             break;
         case KEY_CTRL('q'):
             ch = get_key(s->screen);
             goto addch; 
+#if 0
+        case KEY_CTRL('w'):
+        case KEY_CTRL('y'):
+            /* emacs compatibility: get word / line */
+            break;
+#endif
+            /* case / word */
+        case KEY_CTRL('w'):
+            search_flags ^= SEARCH_FLAG_WORD;
+            break;
+        case KEY_CTRL('c'):
+            search_flags ^= SEARCH_FLAG_IGNORECASE;
+            search_flags &= ~SEARCH_FLAG_SMARTCASE;
+            break;
         default:
             if (KEY_SPECIAL(ch)) {
                 /* exit search mode */
@@ -3518,6 +3760,15 @@ void do_isearch(EditState *s, int dir)
         }
     }
  the_end: ;
+    /* save current searched string */
+    if (pos > 0) {
+        j = 0;
+        for(i=0;i<pos;i++) {
+            if (!(search_string[i] & FOUND_TAG))
+                last_search_string[j++] = search_string[i];
+        }
+        last_search_string_len = j;
+    }
 }
 
 static int to_bytes(EditState *s1, u8 *dst, int dst_size, const char *str)
@@ -3579,7 +3830,7 @@ void do_query_replace(EditState *s)
 
     snprintf(buf, sizeof(buf), "Query replace %s with: ", search_str);
     if (edit_line(replace_str, sizeof(replace_str), NULL, 
-                  buf, &replace_history, NULL) <= 0)
+                  buf, &replace_history, NULL) < 0)
         return;
     replace_bytes_len = to_bytes(s, replace_bytes, sizeof(replace_bytes), 
                                  replace_str);
@@ -3589,7 +3840,7 @@ void do_query_replace(EditState *s)
     found_offset = s->offset;
     for(;;) {
         found_offset = eb_search(s->b, found_offset, 1, 
-                                 search_bytes, search_bytes_len);
+                                 search_bytes, search_bytes_len, 0, NULL, NULL);
         if (found_offset < 0)
             break;
 
@@ -3868,6 +4119,108 @@ void do_split_window(EditState *s, int horiz)
     do_refresh(s);
 }
 
+/* help */
+
+static void print_bindings(EditBuffer *b, const char *title,
+                           int type, ModeDef *mode)
+{
+    CmdDef *d;
+    KeyDef *k;
+    char buf[64];
+    int found, gfound;
+
+    d = first_cmd;
+    gfound = 0;
+    while (d != NULL) {
+        while (d->name != NULL) {
+            /* find each key mapping pointing to this command */
+            found = 0;
+            for(k = first_key; k != NULL; k = k->next) {
+                if (k->cmd == d && k->mode == mode) {
+                    if (!gfound)
+                        eb_printf(b, "%s:\n\n", title);
+                    if (found)
+                        eb_printf(b, ",");
+                    eb_printf(b, " %s", keys_to_str(buf, sizeof(buf), k->keys, k->nb_keys));
+                    found = 1;
+                    gfound = 1;
+                }
+            }
+            if (found) {
+                /* print associated command name */
+                eb_line_pad(b, 25);
+                eb_printf(b, ": %s\n", d->name);
+            }
+            d++;
+        }
+        d = d->action.next;
+    }
+}
+
+EditBuffer *new_help_buffer(int *show_ptr)
+{
+    EditBuffer *b;
+
+    *show_ptr = 0;
+    b = eb_find("*Help*");
+    if (b) {
+        eb_delete(b, 0, b->total_size);
+    } else {
+        b = eb_new("*Help*", BF_SYSTEM);
+        *show_ptr = 1;
+    } 
+    return b;
+}
+
+void do_describe_bindings(EditState *s)
+{
+    EditBuffer *b;
+    char buf[64];
+    int show;
+
+    b = new_help_buffer(&show);
+    if (!b)
+        return;
+    snprintf(buf, sizeof(buf), "%s mode bindings", s->mode->name);
+    print_bindings(b, buf, 0, s->mode);
+
+    print_bindings(b, "\nGlobal bindings", 0, NULL);
+    
+    b->flags |= BF_READONLY;
+    if (show) {
+        show_popup(b);
+        eb_free(b);
+    }
+}
+
+void do_describe_key_briefly(EditState *s)
+{
+    put_status(s, "Describe key briefly:");
+    edit_loop1(s->qe_state, 1);
+}
+
+void do_help_for_help(EditState *s)
+{
+    EditBuffer *b;
+    int show;
+
+    b = new_help_buffer(&show);
+    if (!b)
+        return;
+    eb_printf(b, 
+              "QEmacs help for help - Press q to quit:\n"
+              "\n"
+              "C-h C-h   Show this help\n"
+              "C-h b     Display table of all key bindings\n"
+              "C-h c     Describe key briefly\n"
+              );
+    b->flags |= BF_READONLY;
+    if (show) {
+        show_popup(b);
+        eb_free(b);
+    }
+}
+
 /* macros */
 
 void do_start_macro(EditState *s)
@@ -3938,6 +4291,32 @@ static void macro_add_key(int key)
     qs->macro_keys[qs->nb_macro_keys++] = key;
 }
 
+#ifdef WIN32
+
+void qe_get_event(QEEvent *ev)
+{
+    QEmacsState *qs = &qe_state;
+    QEPollData qe_poll;
+    QEPollData *pd = &qe_poll;
+    int ret;
+
+    for(;;) {
+        ret = qs->screen->dpy.dpy_poll(qs->screen, pd, ev);
+        if (ret) {
+            break;
+        }
+    }
+}
+
+int fast_test_event_poll_flag = 0;
+
+void qe_event_init(void)
+{
+}
+
+#else
+
+/* XXX: move that to unix specific file */
 void poll_add_fd(QEPollData *pd, int fd, int flags)
 {
     if (fd > pd->fd_max)
@@ -3996,13 +4375,6 @@ void qe_get_event(QEEvent *ev)
     }
 }
 
-/* see also qe_fast_test_event() */
-int qe_idle_poll(void)
-{
-    QEmacsState *qs = &qe_state;
-    return qs->screen->dpy.dpy_poll(qs->screen, NULL, NULL);
-}
-
 /* we install a signal handler to set poll_flag to one so that we can
    avoid polling to aften in some cases */
 
@@ -4030,6 +4402,16 @@ void qe_event_init(void)
     setitimer(ITIMER_VIRTUAL, &itimer, NULL);
 }
 
+#endif
+
+/* see also qe_fast_test_event() */
+int qe_idle_poll(void)
+{
+    QEmacsState *qs = &qe_state;
+    return qs->screen->dpy.dpy_poll(qs->screen, NULL, NULL);
+}
+
+#ifndef CONFIG_TINY
 
 void window_get_min_size(EditState *s, int *w_ptr, int *h_ptr)
 {
@@ -4223,7 +4605,9 @@ void mouse_event(QEEvent *ev)
                 } else {
                     /* put a mark if first move */
                     if (!motion_x) {
-                        e->b->mark = e->offset;
+                        /* test needed for list mode */
+                        if (e->b)
+                            e->b->mark = e->offset;
                         motion_x = 1;
                     }
                     /* highlight selection */
@@ -4276,6 +4660,7 @@ void mouse_event(QEEvent *ev)
         break;
     }
 }
+#endif
 
 int get_key(QEditScreen *s)
 {
@@ -4300,6 +4685,7 @@ int get_key(QEditScreen *s)
             edit_display(qs);
             dpy_flush(s);
             goto redo;
+#ifndef CONFIG_TINY
         case QE_BUTTON_PRESS_EVENT:
         case QE_BUTTON_RELEASE_EVENT:
         case QE_MOTION_EVENT:
@@ -4308,6 +4694,7 @@ int get_key(QEditScreen *s)
         case QE_SELECTION_CLEAR_EVENT:
             save_selection();
             goto redraw;
+#endif
         default:
             goto redo;
         }
@@ -4385,24 +4772,7 @@ ModeDef text_mode = {
     mouse_goto: text_mouse_goto,
 };
 
-ModeDef minibuffer_mode = {
-    "minibuffer", 
-    instance_size: 0,
-    mode_probe: NULL,
-    mode_init: text_mode_init,
-    mode_close: text_mode_close,
-    text_display: text_display,
-    text_backward_offset: text_backward_offset, 
-
-    move_up_down: text_move_up_down,
-    move_left_right: text_move_left_right_visual,
-    move_bol: text_move_bol,
-    move_eol: text_move_eol,
-    move_word_left_right: text_move_word_left_right,
-    scroll_up_down: minibuf_complete_scroll_up_down,
-    write_char: text_write_char,
-    mouse_goto: text_mouse_goto,
-};
+ModeDef minibuffer_mode;
 
 #include "qeconfig.h"
 
@@ -4705,22 +5075,57 @@ static inline void init_all_modules(void)
 }
 #endif
 
+#ifdef CONFIG_DLL
+
+void load_all_modules(void)
+{
+    FindFileState *ffs;
+    char filename[1024];
+    void *h;
+    int (*init_func)(void);
+    
+    ffs = find_file_open(qe_state.res_path, "*.so");
+    if (!ffs)
+        return;
+    while (!find_file_next(ffs, filename, sizeof(filename))) {
+        h = dlopen(filename, RTLD_LAZY);
+        if (!h) {
+            fprintf(stderr, "Could not open module '%s'\n", filename);
+            continue;
+        }
+        init_func = dlsym(h, "__qe_module_init");
+        if (!init_func) {
+            dlclose(h);
+            fprintf(stderr, "Could not find qemacs initializer in module '%s'\n", 
+                    filename);
+            continue;
+        }
+        
+        /* all is OK: we can init the module now */
+        init_func();
+    }
+    find_file_close(ffs);
+}
+
+#endif
+
+
 int main(int argc, char **argv)
 {
     EditState *s;
     EditBuffer *b;
     QEDisplay *dpy;
-    int i;
+    int i, optind;
     char *home_path;
 
     /* compute resources path */
     strcpy(qe_state.res_path, 
-           "/usr/share/qe:/usr/local/share/qe");
+           "/usr/share/qe:/usr/local/share/qe:/usr/lib/qe:/usr/local/lib/qe");
     home_path = getenv("HOME");
     if (home_path) {
-        strcat(qe_state.res_path, ":");
-        strcat(qe_state.res_path, home_path);
-        strcat(qe_state.res_path, "/.qe");
+        pstrcat(qe_state.res_path, sizeof(qe_state.res_path), ":");
+        pstrcat(qe_state.res_path, sizeof(qe_state.res_path), home_path);
+        pstrcat(qe_state.res_path, sizeof(qe_state.res_path), "/.qe");
     }
     qe_state.macro_key_index = -1; /* no macro executing */
 
@@ -4732,13 +5137,29 @@ int main(int argc, char **argv)
     qe_register_mode(&text_mode);
     qe_register_cmd_table(basic_commands, NULL);
     
+    /* minibuf mode inherits from text mode */
+    memcpy(&minibuffer_mode, &text_mode, sizeof(ModeDef));
+    minibuffer_mode.name = "minibuffer";
+    minibuffer_mode.scroll_up_down = minibuf_complete_scroll_up_down;
     qe_register_mode(&minibuffer_mode);
     qe_register_cmd_table(minibuffer_commands, "minibuffer");
     
+    /* less mode inherits from text mode */
+    memcpy(&less_mode, &text_mode, sizeof(ModeDef));
+    less_mode.name = "less";
+    qe_register_mode(&less_mode);
+    qe_register_cmd_table(less_commands, "less");
+    
+
     qe_register_cmd_line_options(cmd_options);
 
     /* init all external modules in link order */
     init_all_modules();
+
+#ifdef CONFIG_DLL
+    /* load all dynamic modules */
+    load_all_modules();
+#endif
 
     /* handle options */
     optind = 1;
@@ -4821,7 +5242,7 @@ int main(int argc, char **argv)
     }
 
     do_refresh(s);
-
+    put_status(s, "QEmacs %s - Press F1 for help", QE_VERSION);
     edit_loop(s->qe_state);
     
     close_input_methods();

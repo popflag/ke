@@ -16,20 +16,10 @@
  * License along with this library; if not, write to the Free Software
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
-#include <stdlib.h>
-#include <stdio.h>
-#include <stdarg.h>
-#include <string.h>
-#include <unistd.h>
-#include <termios.h>
-#include <fcntl.h>
-#include <ctype.h>
-#include <signal.h>
-#include <sys/ioctl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-
 #include "qe.h"
+#ifndef WIN32
+#include <sys/mman.h>
+#endif
 
 static void eb_addlog(EditBuffer *b, enum LogOperation op, 
                       int offset, int size);
@@ -1047,6 +1037,16 @@ int load_buffer(EditBuffer *b, const char *filename, int offset)
     return 0;
 }
 
+#ifdef WIN32
+
+/* currently no mmap is used */
+int mmap_buffer(EditBuffer *b, const char *filename)
+{
+    return -1;
+}
+
+#else
+
 int mmap_buffer(EditBuffer *b, const char *filename)
 {
     int fd, len, file_size, n, size;
@@ -1088,20 +1088,33 @@ int mmap_buffer(EditBuffer *b, const char *filename)
     return 0;
 }
 
+#endif
+
 int save_buffer(EditBuffer *b, const char *filename)
 {
     int fd, len, size;
     unsigned char buf[IOBUF_SIZE];
     char buf1[MAX_FILENAME_SIZE];
+    struct stat st;
+    int mode;
+
+    /* get old file permission */
+    mode = 0644;
+    if (stat(filename, &st) == 0)
+        mode = st.st_mode & 0777;
 
     /* backup old file */
     strcpy(buf1, filename);
     strcat(buf1, "~");
     rename(filename, buf1);
-    
+
     fd = open(filename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0)
         return -1;
+#ifndef WIN32
+    /* set correct file mode to old file permissions */
+    fchmod(fd, mode);
+#endif
 
     size = b->total_size;
     while (size > 0) {
@@ -1145,6 +1158,23 @@ void eb_printf(EditBuffer *b, const char *fmt, ...)
     eb_insert(b, b->total_size, buf, len);
 }
 
+/* pad current line with spaces so that it reaches column n */
+void eb_line_pad(EditBuffer *b, int n)
+{
+    int offset, i;
+    i = 0;
+    offset = b->total_size;
+    for(;;) {
+        if (eb_prevc(b, offset, &offset) == '\n')
+            break;
+        i++;
+    }
+    while (i < n) {
+        eb_printf(b, " ");
+        i++;
+    }
+}
+
 int eb_get_str(EditBuffer *b, char *buf, int buf_size)
 {
     int len;
@@ -1155,4 +1185,54 @@ int eb_get_str(EditBuffer *b, char *buf, int buf_size)
     eb_read(b, 0, buf, len);
     buf[len] = '\0';
     return len;
+}
+
+/* get the line starting at offset 'offset' */
+int eb_get_line(EditBuffer *b, unsigned int *buf, int buf_size,
+                int *offset_ptr)
+{
+    int c;
+    unsigned int *buf_ptr, *buf_end;
+    int offset;
+    
+    offset = *offset_ptr;
+
+    /* record line */
+    buf_ptr = buf;
+    buf_end = buf + buf_size;
+    for(;;) {
+        c = eb_nextc(b, offset, &offset);
+        if (c == '\n')
+            break;
+        if (buf_ptr < buf_end)
+            *buf_ptr++ = c;
+    }
+    *offset_ptr = offset;
+    return buf_ptr - buf;
+}
+
+/* get the line starting at offset 'offset' */
+/* XXX: incorrect for UTF8 */
+int eb_get_strline(EditBuffer *b, char *buf, int buf_size,
+                   int *offset_ptr)
+{
+    int c;
+    char *buf_ptr, *buf_end;
+    int offset;
+    
+    offset = *offset_ptr;
+
+    /* record line */
+    buf_ptr = buf;
+    buf_end = buf + buf_size - 1;
+    for(;;) {
+        c = eb_nextc(b, offset, &offset);
+        if (c == '\n')
+            break;
+        if (buf_ptr < buf_end)
+            *buf_ptr++ = c;
+    }
+    *buf_ptr = '\0';
+    *offset_ptr = offset;
+    return buf_ptr - buf;
 }

@@ -63,6 +63,13 @@ CmdDef basic_commands[] = {
     CMD1( KEY_CTRLX('2'), KEY_NONE, "split-window-vertically", do_split_window, 0)
     CMD1( KEY_CTRLX('3'), KEY_NONE, "split-window-horizontally", do_split_window, 1)
     
+    /* help */
+    CMD0( KEY_CTRLH(KEY_CTRL('h')), KEY_F1, "help-for-help", do_help_for_help)
+    CMD0( KEY_CTRLH('b'), KEY_NONE, "describe-bindings", 
+          do_describe_bindings)
+    CMD0( KEY_CTRLH('c'), KEY_NONE, "describe-key-briefly", 
+          do_describe_key_briefly)
+
     /* international */
     CMD0( KEY_CTRLXRET('f'), KEY_NONE, "cycle-charset", do_cycle_charset)
     CMD0( KEY_CTRLXRET('b'), KEY_NONE, "toggle-bidir", do_toggle_bidir)
@@ -89,6 +96,13 @@ CmdDef minibuffer_commands[] = {
     CMD1( KEY_CTRL('n'), KEY_DOWN, "next-history-element", do_history, 1 )
     CMD_DEF_END,
 };
+
+CmdDef less_commands[] = {
+    CMD0( 'q', KEY_CTRL('g'), "less-exit", do_less_quit)
+    CMD1( '/', KEY_NONE, "less-isearch", do_isearch, 1)
+    CMD_DEF_END,
+};
+
 
 QEStyleDef qe_styles[QE_STYLE_NB] = {
 

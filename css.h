@@ -272,8 +272,7 @@ struct CSSBox {
 #define CSS_CONTENT_TYPE_BUFFER  1
 #define CSS_CONTENT_TYPE_STRING  2
 #define CSS_CONTENT_TYPE_IMAGE   3
-    struct CSSBox *parent; /* currently only used by XML parser - can
-                              be suppresed if no other use */
+    struct CSSBox *parent;
     union {
         struct {
             struct CSSBox *last;  /* used only when building the tree */
@@ -333,11 +332,34 @@ typedef struct CSSStyleSheetAttributeEntry {
     char value[1];
 } CSSStyleSheetAttributeEntry;
 
-typedef struct CSSStyleSheetEntry {
-    CSSIdent *tag;    /* selection tag, '*' means all */
-    CSSIdent *tag_id;
-    int media;         /* CSS2 media mask */
+/* simple selector */
+typedef struct CSSSimpleSelector {
+    /* relation between next and current simple selector */
+    unsigned char tree_op;
+#define CSS_TREE_OP_NONE       0  /* no next simple selector */
+#define CSS_TREE_OP_DESCENDANT 1
+#define CSS_TREE_OP_CHILD      2
+#define CSS_TREE_OP_PRECEEDED  3
+    unsigned short pclasses; /* pseudo classes & elements */
+#define CSS_PCLASS_FIRST_CHILD 0x0001
+#define CSS_PCLASS_LINK        0x0002
+#define CSS_PCLASS_VISITED     0x0004
+#define CSS_PCLASS_ACTIVE      0x0008
+#define CSS_PCLASS_HOVER       0x0010
+#define CSS_PCLASS_FOCUS       0x0020
+    /* pseudo elements */
+#define CSS_PCLASS_FIRST_LINE   0x0040
+#define CSS_PCLASS_FIRST_LETTER 0x0080
+
+    CSSIdent *tag;      /* selection tag, '*' means all */
+    CSSIdent *tag_id;   /* id */
     CSSStyleSheetAttributeEntry *attrs; /* attribute list */
+    struct CSSSimpleSelector *next; /* next selector operation */
+} CSSSimpleSelector;
+
+typedef struct CSSStyleSheetEntry {
+    CSSSimpleSelector sel; /* main selector */
+    int media;         /* CSS2 media mask */
     CSSProperty *props; /* associated properties */
     struct CSSStyleSheetEntry *hash_next; /* hash table for next matching tag */
     struct CSSStyleSheetEntry *next; /* next entry in style sheet */
@@ -359,8 +381,6 @@ void css_merge_style_sheet(CSSStyleSheet *s, CSSStyleSheet *a);
 /* CSS creating, layout and display */
 
 struct CSSContext;
-
-typedef int (CSSAbortFunc)(void *);
 
 typedef struct CSSContext {
     CSSStyleSheet *style_sheet;
@@ -428,5 +448,6 @@ CSSBox *xml_end(XMLState *s);
 CSSBox *xml_parse_buffer(EditBuffer *b, int offset_start, int offset_end, 
                          CSSStyleSheet *style_sheet, int flags,
                          CSSAbortFunc *abort_func, void *abort_opaque);
+int find_entity(const char *str);
 const char *find_entity_str(int code);
 #endif

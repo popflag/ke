@@ -1,12 +1,7 @@
 General TODO:
 ------------
-- finish dired mode (mouse, recursive, nicer display, misc file commands)
-- better completion mode (selection)
-- change fonts from config file 
-- rethink mode specific commands -> add inheritance for all commands
-- shorter command types handling (suppress ESxxx and use one type per arg)
 - improve speed of text renderer / improve truncate mode (merge some
-  good parts with CSS renderer ?)
+  good parts with CSS renderer ?). Suppress CRC hack (not reliable).
 
 C TODO:
 ------
@@ -37,3 +32,12 @@ HTML TODO:
 - OPTIMIZE eb_nextc et al (also big speed improvement).
 
 - better float handling
+
+Ideas:
+-----
+
+- add auto close buffer flag (for list mode)
+- improve dired (file commands, nicer display)
+- rethink mode specific commands -> add inheritance for all commands ?
+- shorter command types handling (suppress ESxxx and use one type per arg)
+- change fonts from config file 

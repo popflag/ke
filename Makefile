@@ -1,6 +1,10 @@
 ########################################################
 # Configuration
 #
+# Define CONFIG_TINY to have the smallest version (all other defines
+# are set to default values)
+#CONFIG_TINY=y
+#
 # Define CONFIG_X11 to add X11 support (tty is still supported)
 # Define CONFIG_XFT to add X11 antialiased/Truetype fonts support with Xft.
 CONFIG_X11=y
@@ -18,25 +22,52 @@ CONFIG_UNICODE_JOIN=y
 #
 CONFIG_ALL_KMAPS=y
 #
-# Define it to include HTML/XML graphical display and editing
+# Define it to include HTML/XML/CSS2 graphical display and editing
 #
 CONFIG_HTML=y
+#
+# Define it to include dynamic loaded module support
+#
+#CONFIG_DLL=y
+#
+# Define CONFIG_WIN32 to test windows compiling
+#
+#CONFIG_WIN32=y
 
-CC=gcc
+HOST_CC=gcc
+CC=$(HOST_CC)
 PROFILE=
 CFLAGS=-Wall -O2 -g $(PROFILE)
 #CFLAGS+=-fomit-frame-pointer
 #CPU dependent flags
 CFLAGS+=-m386 -malign-functions=0
 LDFLAGS= $(PROFILE)
-STRIPOPTS=-s -R .comment -R .note 
+STRIP=strip -s -R .comment -R .note
 DEFINES=
 prefix=/usr/local
 
 ########################################################
 # do not modify after this
 
-QE_VERSION=0.3pre7
+ifdef CONFIG_TINY
+CONFIG_X11=
+CONFIG_ALL_MODES=
+CONFIG_UNICODE_JOIN=
+CONFIG_ALL_KMAPS=
+CONFIG_HTML=
+DEFINES+=-DCONFIG_TINY
+endif
+
+ifdef CONFIG_WIN32
+CC=i386-mingw32msvc-gcc
+STRIP=i386-mingw32msvc-strip
+CONFIG_ALL_KMAPS=
+CONFIG_X11=
+CONFIG_DLL=
+EXE=.exe
+endif
+
+QE_VERSION=0.3pre8
 
 DEFINES+=-DQE_VERSION=\"$(QE_VERSION)\"
 
@@ -49,12 +80,24 @@ endif
 ifdef CONFIG_ALL_MODES
 DEFINES+= -DCONFIG_ALL_MODES
 endif
+ifdef CONFIG_DLL
+DEFINES+= -DCONFIG_DLL
+LIBS+=-ldl
+# export some qemacs symbols
+LDFLAGS+=-Wl,-E
+endif
 
 OBJS=qe.o charset.o buffer.o \
-     input.o unicode_join.o display.o tty.o util.o hex.o 
+     input.o unicode_join.o display.o util.o hex.o list.o
+ifndef CONFIG_WIN32
+OBJS+= tty.o 
+endif
 
 ifdef CONFIG_ALL_MODES
-OBJS+= unihex.o c_mode.o mpeg.o shell.o dired.o
+OBJS+= unihex.o c_mode.o mpeg.o bufed.o
+ifndef CONFIG_WIN32
+OBJS+= shell.o dired.o 
+endif
 endif
 
 ifdef CONFIG_X11
@@ -82,16 +125,16 @@ endif
 # must be the last object
 OBJS+= qeend.o
 
-TARGETS=qe
+TARGETS=qe$(EXE)
 
 all: $(TARGETS)
 
 qe_g: $(OBJS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LIBS)
 
-qe: qe_g
+qe$(EXE): qe_g
 	cp $< $@
-	strip $(STRIPOPTS) $@
+	$(STRIP) $@
 	@ls -l $@
 
 qe.o: qe.c qe.h qfribidi.h
@@ -115,7 +158,7 @@ qfribidi.o: qfribidi.c qfribidi.h
 
 clean:
 	rm -f *.o *~ TAGS gmon.out core \
-           qe qe_g qfribidi kmaptoqe ligtoqe csstoqe
+           qe qe_g qe.exe qfribidi kmaptoqe ligtoqe csstoqe
 
 install: qe qe.1
 	install -m 755 qe $(prefix)/bin
@@ -123,31 +166,49 @@ install: qe qe.1
 	install kmaps ligatures $(prefix)/share/qe
 	install qe.1 $(prefix)/man/man1
 
-
-FILE=qemacs-$(QE_VERSION)
-
-tar:
-	rm -rf /tmp/$(FILE)
-	cp -r ../qemacs /tmp/$(FILE)
-	( cd /tmp ; tar zcvf ~/$(FILE).tar.gz $(FILE) --exclude CVS --exclude tmp --exclude .cvsignore --exclude tests )
-	rm -rf /tmp/$(FILE)
-
 TAGS: force
 	etags *.[ch]
 
 force:
 
 #
+# tar archive for distribution
+#
+
+FILES=Changelog COPYING README TODO qe.1 config.eg \
+Makefile qe.tcc qemacs.spec \
+cfb.h hex.c charset.c html.c qe.c htmlent.h qe.h tty.c \
+css.c indic.c unicode_join.c css.h input.c qeconfig.h \
+cssparse.c qeend.c unihex.c arabic.c csstoqe.c kmaptoqe.c util.c \
+bufed.c default_style.c qestyles.h x11.c buffer.c ligtoqe.c \
+qfribidi.c c_mode.c dired.c list.c qfribidi.h cfb.c \
+display.c mpeg.c shell.c \
+unifont.lig kmaps default_style.css xterm-146-dw-patch \
+ligatures \
+tests/HELLO.txt tests/TestPage.txt tests/test-hebrew \
+tests/test-capital-rtl tests/test-capital-rtl.ref \
+plugin-example/Makefile  plugin-example/my_plugin.c
+
+FILE=qemacs-$(QE_VERSION)
+FILES:=$(addprefix $(FILE)/,$(FILES))
+
+tar:
+	rm -rf /tmp/$(FILE)
+	cp -r ../qemacs /tmp/$(FILE)
+	( cd /tmp ; tar zcvf ~/$(FILE).tar.gz $(FILES) )
+	rm -rf /tmp/$(FILE)
+
+#
 # Test for bidir algorithm
 #
 qfribidi: qfribidi.c
-	$(CC) $(CFLAGS) -DTEST -o $@ $<
+	$(HOST_CC) $(CFLAGS) -DTEST -o $@ $<
 
 #
 # build default style sheet file
 #
 csstoqe: csstoqe.c
-	$(CC) $(CFLAGS) -o $@ $<
+	$(HOST_CC) $(CFLAGS) -o $@ $<
 
 default_style.c: default_style.css csstoqe
 	./csstoqe < $< > $@
@@ -156,7 +217,7 @@ default_style.c: default_style.css csstoqe
 # build ligature table
 #
 ligtoqe: ligtoqe.c
-	$(CC) $(CFLAGS) -o $@ $<
+	$(HOST_CC) $(CFLAGS) -o $@ $<
 
 ligatures: unifont.lig ligtoqe
 	./ligtoqe unifont.lig $@

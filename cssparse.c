@@ -1,6 +1,6 @@
 /*
  * CSS/XML parser for qemacs.
- * Copyright (c) 2000,2001 Fabrice Bellard.
+ * Copyright (c) 2000, 2001, 2002 Fabrice Bellard.
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -16,16 +16,11 @@
  * License along with this library; if not, write to the Free Software
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
-#include <stdarg.h>
-#include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
-#include <ctype.h>
 #include "qe.h"
 #include "qfribidi.h"
 #include "css.h"
 
-#define DEBUG
+//#define DEBUG
 
 #ifdef DEBUG
 #define dprintf(fmt, args...) printf(fmt, ##args)
@@ -424,20 +419,33 @@ CSSStyleSheet *css_new_style_sheet(void)
     return s;
 }
 
+static void free_selector(CSSSimpleSelector *ss)
+{
+    CSSStyleSheetAttributeEntry *attr, *attr1;
+
+    for(attr = ss->attrs; attr != NULL; attr = attr1) {
+        attr1 = attr->next;
+        free(attr);
+    }
+}
+
 /* XXX: free idents too */
 void css_free_style_sheet(CSSStyleSheet *s)
 {
     CSSStyleSheetEntry *e, *e1;
-    CSSStyleSheetAttributeEntry *attr, *attr1;
     CSSProperty *p, *p1;
+    CSSSimpleSelector *ss, *ss1;
 
     for(e = s->first_entry; e != NULL; e = e1) {
         e1 = e->next;
-
-        for(attr = e->attrs; attr != NULL; attr = attr1) {
-            attr1 = attr->next;
-            free(attr);
+        
+        for(ss = e->sel.next; ss != NULL; ss = ss1) {
+            ss1 = ss->next;
+            free_selector(ss);
+            free(ss);
         }
+        free_selector(&e->sel);
+
         for(p = e->props; p != NULL; p = p1) {
             p1 = p->next;
             free(p);
@@ -560,10 +568,8 @@ static void add_attribute(CSSStyleSheetAttributeEntry ***last_attr,
 /* add the tag in the hash table */
 /* XXX: use ident hash table ? */
 static CSSStyleSheetEntry *add_style_entry(CSSStyleSheet *s,
-                                           const char *tag,
-                                           int media,
-                                           const char *tag_id,
-                                           CSSStyleSheetAttributeEntry *attrs)
+                                           CSSSimpleSelector *ss,
+                                           int media)
 {
     CSSStyleSheetEntry *e, **pp;
     
@@ -572,20 +578,15 @@ static CSSStyleSheetEntry *add_style_entry(CSSStyleSheet *s,
     if (!e)
         return NULL;
     memset(e, 0, sizeof(*e));
-    e->attrs = attrs;
-    if (tag[0] == '\0')
-        tag = "*";
-    e->tag = css_new_ident(tag);
+    e->sel = *ss;
     e->media = media;
-    if (tag_id[0] != '\0')
-        e->tag_id = css_new_ident(tag_id);
     
     /* add in entry list */
     *s->plast_entry = e;
     s->plast_entry = &e->next;
     e->next = NULL;
     /* add in tag hash table */
-    pp = &s->tag_hash[css_hash_ident(e->tag, CSS_TAG_HASH_SIZE)];
+    pp = &s->tag_hash[css_hash_ident(e->sel.tag, CSS_TAG_HASH_SIZE)];
     while (*pp != NULL)
         pp = &(*pp)->hash_next;
     *pp = e;
@@ -593,30 +594,47 @@ static CSSStyleSheetEntry *add_style_entry(CSSStyleSheet *s,
     return e;
 }
 
+
+/* copy a selector and its associated attributes */
+static void dup_selector(CSSSimpleSelector *dest, CSSSimpleSelector *src)
+{
+    CSSStyleSheetAttributeEntry *attr, *first_attr, **plast_attr;
+
+    first_attr = NULL;
+    plast_attr = &first_attr;
+    for(attr = src->attrs; attr != NULL; attr = attr->next)
+        add_attribute(&plast_attr, attr->attr->str,
+                      attr->op, attr->value);
+    memcpy(dest, src, sizeof(CSSSimpleSelector));
+    dest->attrs = first_attr;
+}
+
 /* merge style sheet 'a' in 's' */
 void css_merge_style_sheet(CSSStyleSheet *s, CSSStyleSheet *a)
 {
     CSSStyleSheetEntry *e, *e1;
-    CSSStyleSheetAttributeEntry *attr, *first_attr, **plast_attr;
-    const char *tag_id;
     CSSProperty *p, *first_p, **plast_p;
+    CSSSimpleSelector *ss, *ss1, ss2, **pss;
 
     for(e = a->first_entry; e != NULL; e = e->next) {
-        first_attr = NULL;
-        plast_attr = &first_attr;
-        for(attr = e->attrs; attr != NULL; attr = attr->next)
-            add_attribute(&plast_attr, attr->attr->str,
-                          attr->op, attr->value);
+        /* add selector */
+        dup_selector(&ss2, &e->sel);
+        e1 = add_style_entry(s, &ss2, e->media);
+        
+        /* add selector operations */
+        pss = &e1->sel.next;
+        for(ss = e->sel.next; ss != NULL; ss = ss->next) {
+            ss1 = malloc(sizeof(CSSSimpleSelector));
+            dup_selector(ss1, ss);
+            *pss = ss1;
+            pss = &ss1->next;
+        }
+
+        /* add css properties */
         first_p = NULL;
         plast_p = &first_p;
         for(p = e->props; p != NULL; p = p->next)
             css_add_prop(&plast_p, p->property, &p->u);
-
-        tag_id = "";
-        if (e->tag_id)
-            tag_id = e->tag_id->str;
-        e1 = add_style_entry(s, e->tag->str, e->media, 
-                             tag_id, first_attr);
         e1->props = first_p;
     }
 }
@@ -635,17 +653,111 @@ static void beat(CSSBuffer *b, int *ch_ptr, const char *str)
     *ch_ptr = ch;
 }
 
-void css_parse_style_sheet(CSSStyleSheet *s, const char *buffer)
+static void parse_simple_selector(CSSSimpleSelector *ss, CSSBuffer *b,
+                                  int *ch_ptr)
 {
+    char value[1024];
     char tag[64];
     char tag_id[64];
     char attribute[64];
-    char value[1024];
-    char *q;
-    int ch, media, val;
-    CSSStyleSheetEntry *e, **first_eprops;
+    int ch, pclass, val;
     CSSStyleSheetAttributeEntry *first_attr, **last_attr;
+
+    ch = *ch_ptr;
+    
+    /* read the tag */
+    first_attr = NULL;
+    last_attr = &first_attr;
+    tag[0] = '\0';
+    tag_id[0] = '\0';
+    pclass = 0;
+    read_ident(b, &ch, tag, sizeof(tag));
+    /* read '.class', '[xxx]', ':pseudo-class' */
+    for(;;) {
+        bskip_spaces(b, &ch);
+        if (ch == '.') {
+            /* read the class and add it as an attribute */
+            ch = bgetc(b);
+            read_ident(b, &ch, value, sizeof(value));
+            add_attribute(&last_attr,
+                          "class", CSS_ATTR_OP_EQUAL, value);
+        } else if (ch == '#') {
+            /* read the id */
+            ch = bgetc(b);
+            read_ident(b, &ch, tag_id, sizeof(tag_id));
+        } else if (ch == '[') {
+            /* read the attribute */
+            int op;
+            ch = bgetc(b);
+            read_ident(b, &ch, attribute, sizeof(attribute));
+            switch(ch) {
+            case '~':
+                op = CSS_ATTR_OP_IN_LIST;
+                ch = bgetc(b);
+                goto get_value;
+            case '=':
+                op = CSS_ATTR_OP_EQUAL;
+                goto get_value;
+            case '|':
+                op = CSS_ATTR_OP_IN_HLIST;
+                ch = bgetc(b);
+            get_value:
+                ch = bgetc(b);
+                if (ch == '\"' || ch == '\'') {
+                    read_string(b, &ch, value, sizeof(value));
+                } else {
+                    read_ident(b, &ch, value, sizeof(value));
+                }
+                break;
+            case ']':
+                op = CSS_ATTR_OP_SET;
+                value[0] = '\0';
+                break;
+            default:
+                dprintf("op: incorrect char '%c'\n", ch);
+                return; /* cannot do more */
+            }
+            if (ch == ']')
+                ch = bgetc(b);
+            add_attribute(&last_attr, attribute, op, value);
+        } else if (ch == ':') {
+            ch = bgetc(b);
+            read_ident(b, &ch, value, sizeof(value));
+            val = css_get_enum(value, "first-child,link,visited,active,hover,focus,first-line,first-letter");
+            if (val >= 0)
+                pclass |= 1 << val;
+        } else {
+            break;
+        }
+    }
+    memset(ss, 0, sizeof(CSSSimpleSelector));
+    if (tag[0] == '\0')
+        strcpy(tag, "*");
+    ss->tag = css_new_ident(tag);
+    if (tag_id[0] != '\0') {
+        /* XXX: not fully correct, but good enough for now */
+        add_attribute(&last_attr,
+                      "id", CSS_ATTR_OP_EQUAL, value);
+        /* we also add the id, just in case we use it in the futur */
+        ss->tag_id = css_new_ident(tag_id);
+    }
+    ss->attrs = first_attr;
+    ss->pclasses = pclass;
+
+    *ch_ptr = ch;
+}
+
+
+void css_parse_style_sheet(CSSStyleSheet *s, const char *buffer)
+{
+    char value[1024];
+    char tag[64];
+    char tag_id[64];
+    char *q;
+    int ch, media, val, last_tree_op;
+    CSSStyleSheetEntry *e, **first_eprops;
     CSSBuffer b1, *b = &b1;
+    CSSSimpleSelector ss2, *ss = &ss2, *last_ss, *ss1;
     
     b->ptr = (char *)buffer;
 
@@ -698,7 +810,11 @@ void css_parse_style_sheet(CSSStyleSheet *s, const char *buffer)
                     read_ident(b, &ch, tag_id, sizeof(tag_id));
                     bskip_spaces(b, &ch);
                 }
-                add_style_entry(s, "@page", media, tag_id, NULL);
+                memset(ss, 0, sizeof(CSSSimpleSelector));
+                ss->tag = css_new_ident("@page");
+                if (tag_id[0] != '\0')
+                    ss->tag_id = css_new_ident(tag_id);
+                add_style_entry(s, ss, media);
                 goto parse_props;
             }
         } else if (ch == '}') {
@@ -709,76 +825,39 @@ void css_parse_style_sheet(CSSStyleSheet *s, const char *buffer)
                 
         /* parse a selector list */
         for(;;) {
-            bskip_spaces(b, &ch);
-
-            /* read the tag */
-            first_attr = NULL;
-            last_attr = &first_attr;
-            tag[0] = '\0';
-            tag_id[0] = '\0';
-            read_ident(b, &ch, tag, sizeof(tag));
+            /* parse simple selectors with operations */
+            last_ss = NULL;
+            last_tree_op = CSS_TREE_OP_NONE;
             for(;;) {
+                int tree_op;
                 bskip_spaces(b, &ch);
-                if (ch == '.') {
-                    /* read the class and add it as an attribute */
+                parse_simple_selector(ss, b, &ch);
+                bskip_spaces(b, &ch);
+                ss->tree_op = last_tree_op;
+                ss->next = last_ss;
+                if (ch == '+') {
+                    tree_op = CSS_TREE_OP_PRECEEDED;
                     ch = bgetc(b);
-                    read_ident(b, &ch, value, sizeof(value));
-                    add_attribute(&last_attr,
-                                  "class", CSS_ATTR_OP_EQUAL, value);
-                } else if (ch == '#') {
-                    /* read the id */
+                    goto add_tree;
+                } else if (ch == '>') {
+                    tree_op = CSS_TREE_OP_CHILD;
                     ch = bgetc(b);
-                    read_ident(b, &ch, tag_id, sizeof(tag_id));
-                } else if (ch == '[') {
-                    /* read the attribute */
-                    int op;
-                    ch = bgetc(b);
-                    read_ident(b, &ch, attribute, sizeof(attribute));
-                    switch(ch) {
-                    case '~':
-                        op = CSS_ATTR_OP_IN_LIST;
-                        ch = bgetc(b);
-                        goto get_value;
-                    case '=':
-                        op = CSS_ATTR_OP_EQUAL;
-                        goto get_value;
-                    case '|':
-                        op = CSS_ATTR_OP_IN_HLIST;
-                        ch = bgetc(b);
-                    get_value:
-                        ch = bgetc(b);
-                        if (ch == '\"' || ch == '\'') {
-                            read_string(b, &ch, value, sizeof(value));
-                        } else {
-                            read_ident(b, &ch, value, sizeof(value));
-                        }
-                        break;
-                    case ']':
-                        op = CSS_ATTR_OP_SET;
-                        value[0] = '\0';
-                        break;
-                    default:
-                        dprintf("op: incorrect char '%c'\n", ch);
-                        return; /* cannot do more */
+                    goto add_tree;
+                } else if (isalpha(ch)) {
+                    tree_op = CSS_TREE_OP_DESCENDANT;
+                add_tree:
+                    ss1 = malloc(sizeof(CSSSimpleSelector));
+                    if (ss1) {
+                        memcpy(ss1, ss, sizeof(CSSSimpleSelector));
+                        last_ss = ss1;
                     }
-                    if (ch == ']')
-                        ch = bgetc(b);
-                    add_attribute(&last_attr, attribute, op, value);
-                } else if (ch == ':') {
-                    /* XXX: handle pseudo elements and classes */
-                    ch = bgetc(b);
-                    read_ident(b, &ch, value, sizeof(value));
-                } else if (ch == '{' || ch == ',') {
-                    break;
+                    last_tree_op = tree_op;
                 } else {
-                    dprintf("css: incorrect char: '%c'\n", ch);
-                    return; /* cannot do more */
+                    /* other char: exit */
+                    break;
                 }
             }
-
-            bskip_spaces(b, &ch);
-            
-            add_style_entry(s, tag, media, tag_id, first_attr);
+            add_style_entry(s, ss, media);
 
             /* get next selector, if present */
             if (ch != ',')
@@ -815,35 +894,67 @@ void css_parse_style_sheet(CSSStyleSheet *s, const char *buffer)
             e = e->next;
         }
     }
+#ifdef DEBUG
+    css_dump_style_sheet(s);
+#endif
 }
 
 #ifdef DEBUG
+static void dump_selector(CSSSimpleSelector *ss)
+{
+    CSSStyleSheetAttributeEntry *ae;
+
+    switch(ss->tree_op) {
+    case CSS_TREE_OP_DESCENDANT:
+        dump_selector(ss->next);
+        printf(" ");
+        break;
+    case CSS_TREE_OP_CHILD:
+        dump_selector(ss->next);
+        printf(" > ");
+        break;
+    case CSS_TREE_OP_PRECEEDED:
+        dump_selector(ss->next);
+        printf(" + ");
+        break;
+    default:
+        break;
+    }
+
+    printf("%s", ss->tag->str);
+    if (ss->pclasses & CSS_PCLASS_FIRST_CHILD)
+        printf(":first-child");
+
+    if (ss->tag_id)
+        printf("#%s", ss->tag_id->str);
+    ae = ss->attrs;
+    while (ae != NULL) {
+        printf("[%s", ae->attr->str);
+        switch(ae->op) {
+        case CSS_ATTR_OP_EQUAL:
+            printf("=%s", ae->value);
+            break;
+        case CSS_ATTR_OP_IN_LIST:
+            printf("~=%s", ae->value);
+                break;
+        case CSS_ATTR_OP_IN_HLIST:
+            printf("|=%s", ae->value);
+            break;
+        }
+        printf("]");
+        ae = ae->next;
+    }
+}
+
 void css_dump_style_sheet(CSSStyleSheet *s)
 {
     CSSStyleSheetEntry *e;
-    CSSStyleSheetAttributeEntry *ae;
 
     printf("<STYLE type=\"text/css\">\n");
     e = s->first_entry;
     while (e != NULL) {
-        printf("%s", e->tag->str);
-        ae = e->attrs;
-        while (ae != NULL) {
-            printf("[%s", ae->attr->str);
-            switch(ae->op) {
-            case CSS_ATTR_OP_EQUAL:
-                printf("=%s", ae->value);
-                break;
-            case CSS_ATTR_OP_IN_LIST:
-                printf("~=%s", ae->value);
-                break;
-            case CSS_ATTR_OP_IN_HLIST:
-                printf("|=%s", ae->value);
-                break;
-            }
-            printf("]");
-            ae = ae->next;
-        }
+
+        dump_selector(&e->sel);
         printf(" { ");
         css_dump_properties(e->props);
         printf("}\n");
@@ -852,6 +963,61 @@ void css_dump_style_sheet(CSSStyleSheet *s)
     printf("</STYLE>\n");
 }
 #endif
+
+/*************************************************/
+
+/* entities definition */
+typedef struct {
+    const char *name;
+    int val;
+} XMLEntity;
+
+#define ENTITY(name, value) { #name, value },
+
+const XMLEntity html_entities[] = {
+#include "htmlent.h"
+    { NULL, 0 },
+};
+
+/* return -1 if not found */
+int find_entity(const char *str)
+{
+    const char *name;
+    const XMLEntity *e;
+    int code;
+
+    if (str[0] == '#') {
+        code = strtol(str + 1, NULL, 10);
+        if (code <= 0)
+            return -1;
+        return code;
+    }
+
+    e = html_entities;
+    for(;;) {
+        name = e->name;
+        if (!name)
+            break;
+        if (!strcmp(str, name))
+            return e->val;
+        e++;
+    }
+    return -1;
+}
+
+const char *find_entity_str(int code)
+{
+    const XMLEntity *e;
+    e = html_entities;
+    for(;;) {
+        if (!e->name)
+            break;
+        if (e->val == code)
+            return e->name;
+        e++;
+    }
+    return NULL;
+}
 
 /***********************************************************/
 /* XML parser */

@@ -1,6 +1,6 @@
 /*
  * CSS core for qemacs.
- * Copyright (c) 2000, 2001 Fabrice Bellard.
+ * Copyright (c) 2000, 2001, 2002 Fabrice Bellard.
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -16,15 +16,11 @@
  * License along with this library; if not, write to the Free Software
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
-#include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
-#include <ctype.h>
 #include "qe.h"
 #include "qfribidi.h"
 #include "css.h"
 
-#define DEBUG
+//#define DEBUG
 
 #ifdef DEBUG
 #define dprintf(fmt, args...) printf(fmt, ##args)
@@ -106,61 +102,6 @@ const CSSPropertyDef css_properties[NB_PROPERTIES] = {
     CSSDEF("line-height", line_height, 1, CSS_TYPE_LENGTH | CSS_TYPE_AUTO)
     CSSDEF("position\0static,relative,absolute,fixed", position, 0, CSS_TYPE_ENUM)
 };
-
-/*************************************************/
-
-/* entities definition */
-typedef struct {
-    const char *name;
-    int val;
-} XMLEntity;
-
-#define ENTITY(name, value) { #name, value },
-
-const XMLEntity html_entities[] = {
-#include "htmlent.h"
-    { NULL, 0 },
-};
-
-/* return -1 if not found */
-static int find_entity(const char *str)
-{
-    const char *name;
-    const XMLEntity *e;
-    int code;
-
-    if (str[0] == '#') {
-        code = strtol(str + 1, NULL, 10);
-        if (code <= 0)
-            return -1;
-        return code;
-    }
-
-    e = html_entities;
-    for(;;) {
-        name = e->name;
-        if (!name)
-            break;
-        if (!strcmp(str, name))
-            return e->val;
-        e++;
-    }
-    return -1;
-}
-
-const char *find_entity_str(int code)
-{
-    const XMLEntity *e;
-    e = html_entities;
-    for(;;) {
-        if (!e->name)
-            break;
-        if (e->val == code)
-            return e->name;
-        e++;
-    }
-    return NULL;
-}
 
 /*************************************************/
 
@@ -401,35 +342,84 @@ static inline int attribute_match(CSSStyleSheetAttributeEntry *e,
     } while (a != NULL);
     return 0;
 }
-                                  
 
+/* return true if box matches simple selector ss (may recurse) */
+/* XXX: exclude anonymous boxes */
+static int selector_match(CSSSimpleSelector *ss, CSSBox *box)
+{
+    CSSStyleSheetAttributeEntry *ae;
+    CSSBox *box1, *lbox;
+    static CSSIdent *tagall = NULL;
 
-static void apply_properties(CSSContext *s, CSSIdent *tag, CSSAttribute *attrs,
+    /* XXX: suppress this mess */
+    if (!tagall) 
+        tagall = css_find_ident("*");
+
+    if (ss->tag != box->tag && ss->tag != tagall)
+        return 0;
+
+    switch(ss->tree_op) {
+    case CSS_TREE_OP_DESCENDANT:
+        box1 = box->parent;
+        while (box1 != NULL) {
+            if (selector_match(ss->next, box1))
+                goto found;
+            box1 = box1->parent;
+        }
+        return 0;
+    case CSS_TREE_OP_CHILD:
+        box1 = box->parent;
+        if (box1 && selector_match(ss->next, box1))
+            goto found;
+        return 0;
+    case CSS_TREE_OP_PRECEEDED:
+        /* search previous box */
+        box1 = box->parent;
+        if (box1 && box1->content_type == CSS_CONTENT_TYPE_CHILDS) {
+            box1 = box1->u.child.first;
+            lbox = NULL;
+            while (box1 != NULL && box1 != box) {
+                lbox = box1;
+                box1 = box1->next;
+            }
+            if (lbox && selector_match(ss->next, lbox)) 
+                goto found;
+        }
+        return 0;
+    default:
+        break; /* match */
+    }
+found:
+    /* verify that attributes match */
+    ae = ss->attrs;
+    while (ae != NULL) {
+        if (!attribute_match(ae, box->attrs))
+            return 0;
+        ae = ae->next;
+    }
+    return 1;
+}
+
+static void apply_properties(CSSContext *s, CSSIdent *tag, CSSBox *box,
                              CSSState *state, CSSState *state_parent)
 {
     CSSStyleSheetEntry *e;
     CSSProperty *p;
-    CSSStyleSheetAttributeEntry *ae;
 
     /* go thru the style sheet */
     e = s->style_sheet->tag_hash[css_hash_ident(tag, CSS_TAG_HASH_SIZE)];
     while (e != NULL) {
-        if (e->tag == tag) {
+        if (e->sel.tag == tag) {
             /* verify media */
             if ((s->media & e->media) == 0)
                 goto next;
-            /* verify that attributes match */
-            ae = e->attrs;
-            while (ae != NULL) {
-                if (!attribute_match(ae, attrs))
-                    goto next;
-                ae = ae->next;
-            }
-            /* apply properties */
-            p = e->props;
-            while (p != NULL) {
-                css_eval_property(s, state, p, state_parent);
-                p = p->next;
+            if (selector_match(&e->sel, box)) {
+                /* apply properties */
+                p = e->props;
+                while (p != NULL) {
+                    css_eval_property(s, state, p, state_parent);
+                    p = p->next;
+                }
             }
         }
     next:
@@ -476,11 +466,11 @@ static void css_eval(CSSContext *s,
     /* apply generic attributes */
     tag = css_find_ident("*");
     if (tag) {
-        apply_properties(s, tag, box->attrs, state, state_parent);
+        apply_properties(s, tag, box, state, state_parent);
     }
        
     if (box->tag) {
-        apply_properties(s, box->tag, box->attrs, state, state_parent);
+        apply_properties(s, box->tag, box, state, state_parent);
     }
 
     /* apply explicit properties */
@@ -2341,7 +2331,8 @@ static void css_display_block(CSSContext *s,
 
                 /* currently, we synthetize underline here. should
                    move to display layer ? */
-                if (props->text_decoration == CSS_TEXT_DECORATION_UNDERLINE) {
+                if (props->text_decoration == CSS_TEXT_DECORATION_UNDERLINE &&
+                    !(scr->media & CSS_MEDIA_TTY)) {
                     int dy, w;
                     dy = (font->descent + 1) / 3;
                     w = (font->descent + 2) / 4;
@@ -2603,7 +2594,7 @@ int css_get_offset_pos(CSSContext *s, CSSBox *box, CSSState *props, int xc, int 
 }
 
 /* for debugging */
-#if defined(DEBUG) || 1
+#if defined(DEBUG)
 
 void css_dump_box(CSSBox *box, int level)
 {

@@ -16,173 +16,38 @@
  * License along with this library; if not, write to the Free Software
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
-#include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <ctype.h>
-#include <errno.h>
-#include <signal.h>
-#include <time.h>
-#include <sys/stat.h>
-#include <termios.h>
 #include "qe.h"
 
-typedef struct ListState {
-    int first_item; /* first displayed item */
-    int highlighted_item; /* cursor position */
+typedef struct DiredState {
     StringArray items;
 
-    /* dired specific */
-    char path[1024];
-    EditState *last_active_window;
-} ListState;
+    char path[1024]; /* current path */
+} DiredState;
 
 static void open_new_file(EditState *s);
 
-/* XXX: use a standard text buffer ? */
-static void list_display(EditState *s)
+static void dired_display(EditState *s)
 {
-    QEmacsState *qs = s->qe_state;
-    ListState *hs = s->mode_data;
-    QEStyleDef default_style, selected_style, *style;
-    QEFont *font;
-    int y, index, line_height, len, nb_lines;
-    StringItem *item;
-    unsigned int ubuf[256];
-
-    get_style(s, &default_style, 0);
-    get_style(s, &selected_style, QE_STYLE_SELECTION);
-
-    /* draw background */
-    fill_rectangle(s->screen, s->xleft, s->ytop, 
-                   s->width, s->height, 
-                   default_style.bg_color);
-
-    font = select_font(s->screen,
-                       default_style.font_style, default_style.font_size);
-
-    line_height = font->ascent + font->descent;
-
-    /* compute first_item if needed */
-    nb_lines = s->height / line_height;
-    if (hs->highlighted_item < hs->first_item) {
-        hs->first_item = hs->highlighted_item;
-    } else if (hs->highlighted_item >= hs->first_item + nb_lines) {
-        hs->first_item = hs->highlighted_item - (nb_lines - 1);
-    }
-
-    /* draw each item */
-    y = 0;
-    index = hs->first_item;
-    while (index < hs->items.nb_items) {
-        item = hs->items.items[index];
-        /* if selected, draw it specifically */
-        if (item->selected) {
-            style = &selected_style;
-            fill_rectangle(s->screen, s->xleft, s->ytop + y, 
-                           s->width, line_height, 
-                           style->bg_color);
-        } else {
-            style = &default_style;
-        }
-        
-        len = utf8_to_unicode(ubuf, sizeof(ubuf) / sizeof(ubuf[0]),
-                              item->str);
-        draw_text(s->screen, font, s->xleft, s->ytop + y + font->ascent, 
-                  ubuf, len, style->fg_color);
-
-        /* draw cursor */
-        if (index == hs->highlighted_item &&
-            qs->active_window == s) {
-            fill_rectangle(s->screen, s->xleft, s->ytop + y, 
-                           s->width, line_height, 
-                           QECOLOR_XOR);
-        }
-
-        index++;
-        y += line_height;
-        /* stop if enough lines drawn */
-        if (y >= s->height)
-            break;
-    }
+    list_mode.display(s);
 
     /* open file so that user can see it before it is selected */
     open_new_file(s);
 }
 
-static void list_move_up_down(EditState *s, int dir)
-{
-    ListState *hs = s->mode_data;
-
-    hs->highlighted_item += dir;
-    if (hs->highlighted_item < 0)
-        hs->highlighted_item = 0;
-    else if (hs->highlighted_item >= hs->items.nb_items)
-        hs->highlighted_item = hs->items.nb_items - 1;
-}
-
-static void list_scroll_up_down(EditState *s, int dir)
-{
-    QEStyleDef default_style;
-    QEFont *font;
-    int line_height, step;
-
-    /* compute scroll steps */
-    get_style(s, &default_style, 0);
-    font = select_font(s->screen,
-                       default_style.font_style, default_style.font_size);
-    line_height = font->ascent + font->descent;
-    
-    step = (s->height / line_height) - 1;
-    if (step < 1)
-        step = 1;
-    list_move_up_down(s, dir * step);
-}
-
-static void list_move_bol(EditState *s)
-{
-    ListState *hs = s->mode_data;
-
-    hs->highlighted_item = 0;
-}
-
-static void list_move_eol(EditState *s)
-{
-    ListState *hs = s->mode_data;
-
-    if (hs->items.nb_items > 0)
-        hs->highlighted_item = hs->items.nb_items - 1;
-}
-
-static void list_toggle_selection(EditState *s)
-{
-    ListState *hs = s->mode_data;
-    int index;
-
-    index = hs->highlighted_item;
-    if (index < 0 || index >= hs->items.nb_items)
-        return;
-    hs->items.items[index]->selected = !hs->items.items[index]->selected;
-    list_move_up_down(s, 1);
-}
-
 void dired_free(EditState *s)
 {
-    ListState *hs = s->mode_data;
+    DiredState *ds = s->mode_data;
     int i;
     
     /* free opaques */
-    for(i=0;i<hs->items.nb_items;i++) {
-        free(hs->items.items[i]->opaque);
+    for(i=0;i<ds->items.nb_items;i++) {
+        free(ds->items.items[i]->opaque);
     }
 
-    free_strings(&hs->items);
+    free_strings(&ds->items);
 
     /* reset cursor position */
-    hs->first_item = 0;
-    hs->highlighted_item = 0;
+    s->offset = 0;
 }
 
 /* sort alphabetically with directories first */
@@ -207,14 +72,15 @@ static int dired_sort_func(const void *p1, const void *p2)
 
 void build_dired_list(EditState *s, const char *path)
 {
-    ListState *hs = s->mode_data;
+    DiredState *hs = s->mode_data;
     FindFileState *ffs;
     char filename[1024];
     char line[1024], buf[1024];
     const char *p;
     struct stat st;
-    int ct, len;
+    int ct, len, i;
     StringItem *item;
+    EditBuffer *b;
 
     /* free previous list, if any */
     dired_free(s);
@@ -283,12 +149,21 @@ void build_dired_list(EditState *s, const char *path)
     find_file_close(ffs);
     qsort(hs->items.items, hs->items.nb_items, 
           sizeof(StringItem *), dired_sort_func);
+
+    /* construct list buffer */
+    b = s->b;
+    eb_delete(b, 0, b->total_size);
+    for(i=0;i<hs->items.nb_items;i++) {
+        eb_printf(b, "%s", hs->items.items[i]->str);
+        if (i != hs->items.nb_items - 1)
+            eb_printf(b, "\n");
+    }
 }
 
 static void get_dired_filename(EditState *s, 
                                char *buf, int buf_size, int index)
 {
-    ListState *hs = s->mode_data;
+    DiredState *hs = s->mode_data;
     StringItem *item;
 
     buf[0] = '\0';
@@ -307,13 +182,12 @@ static void get_dired_filename(EditState *s,
 /* select current item */
 static void dired_select(EditState *s)
 {
-    ListState *hs = s->mode_data;
     struct stat st;
     char filename[1024];
     EditState *e;
 
     get_dired_filename(s, filename, sizeof(filename), 
-                       hs->highlighted_item);
+                       list_get_pos(s));
 
     /* now we can act */
     if (lstat(filename, &st) < 0)
@@ -321,7 +195,7 @@ static void dired_select(EditState *s)
     if (S_ISDIR(st.st_mode)) {
         build_dired_list(s, filename);
     } else if (S_ISREG(st.st_mode)) {
-        e = hs->last_active_window;
+        e = find_window_right(s);
         if (e) {
             /* delete dired window */
             do_delete_window(s, 1);
@@ -335,12 +209,11 @@ static void dired_select(EditState *s)
 
 static void open_new_file(EditState *s)
 {
-    ListState *hs = s->mode_data;
     EditBuffer *b;
     EditState *e;
     char filename[1024];
 
-    e = hs->last_active_window;
+    e = find_window_right(s);
     if (!e)
         return;
     /* close previous temporary buffers, if any */
@@ -351,7 +224,7 @@ static void open_new_file(EditState *s)
     }
 
     get_dired_filename(s, filename, sizeof(filename), 
-                       hs->highlighted_item);
+                       list_get_pos(s));
     if (e) {
         do_load(e, filename);
         /* disable wrapping to get nicer display */
@@ -369,7 +242,7 @@ static void open_new_file(EditState *s)
 
 static void dired_parent(EditState *s)
 {
-    ListState *hs = s->mode_data;
+    DiredState *hs = s->mode_data;
     char filename[1024];
     
     pstrcpy(filename, sizeof(filename), hs->path);
@@ -380,9 +253,7 @@ static void dired_parent(EditState *s)
 
 static int dired_mode_init(EditState *s, ModeSavedData *saved_data)
 {
-    s->wrap = WRAP_TRUNCATE;
-    s->interactive = 1;
-    set_colorize_func(s, NULL);
+    list_mode.mode_init(s, saved_data);
 
     build_dired_list(s, s->b->filename);
 
@@ -392,6 +263,7 @@ static int dired_mode_init(EditState *s, ModeSavedData *saved_data)
 static void dired_mode_close(EditState *s)
 {
     dired_free(s);
+    list_mode.mode_close(s);
 }
 
 /* can only apply dired mode on directories */
@@ -403,49 +275,13 @@ static int dired_mode_probe(ModeProbeData *p)
         return 0;
 }
 
-/* insert a window to the left. Close all windows which are totally
-   under it (XXX: should try to move them first */
-static EditState *insert_window_left(EditBuffer *b, int width, int flags)
-{
-    QEmacsState *qs = &qe_state;
-    EditState *e, *e_next, *e_new;
-
-    for(e = qs->first_window; e != NULL; e = e_next) {
-        e_next = e->next_window;
-        if (e->minibuf) 
-            continue;
-        if (e->x2 <= width) {
-            edit_close(e);
-        } else if (e->x1 < width) {
-            e->x1 = width;
-        }
-    }
-     
-    e_new = edit_new(b, 0, 0, width, qs->height - qs->status_height, 
-                     flags | WF_RSEPARATOR);
-    do_refresh(qs->first_window);
-    return e_new;
-}
-
-ModeDef dired_mode = {
-    "dired", 
-    instance_size: sizeof(ListState),
-    mode_probe: dired_mode_probe,
-    mode_init: dired_mode_init,
-    mode_close: dired_mode_close,
-    display: list_display,
-    move_up_down: list_move_up_down,
-    move_bol: list_move_bol,
-    move_eol: list_move_eol,
-    scroll_up_down: list_scroll_up_down,
-    mode_flags: MODEF_NOCMD,
-};
+ModeDef dired_mode;
 
 /* open dired window on the left. The directory of the current file is
    used */
 static void do_dired(EditState *s)
 {
-    ListState *hs;
+    DiredState *hs;
     QEmacsState *qs = s->qe_state;
     EditBuffer *b;
     EditState *e;
@@ -460,7 +296,7 @@ static void do_dired(EditState *s)
     if (p)
         *p = '\0';
     set_filename(b, filename);
-
+    
     width = qs->width / 4;
     e = insert_window_left(b, width, WF_MODELINE);
     do_set_mode(e, &dired_mode, NULL);
@@ -470,21 +306,21 @@ static void do_dired(EditState *s)
     for(i=0;i<hs->items.nb_items;i++) {
         get_dired_filename(e, filename, sizeof(filename), i);
         if (!strcmp(filename, s->b->filename)) {
-            hs->highlighted_item = i;
+            e->offset = eb_goto_pos(e->b, i, 0);
             break;
         }
     }
 
     /* modify active window */
-    hs->last_active_window = s;
     qs->active_window = e;
 }
 
 /* specific dired commands */
 static CmdDef dired_commands[] = {
-    CMD0( ' ', KEY_CTRL('t'), "list-toggle_selection", list_toggle_selection)
+    CMD0( ' ', KEY_CTRL('t'), "dired-toggle_selection", list_toggle_selection)
     CMD0( KEY_RET, KEY_RIGHT, "dired-select", dired_select)
     CMD0( KEY_LEFT, KEY_NONE, "dired-parent", dired_parent)
+    CMD1( KEY_CTRL('g'), KEY_NONE, "delete-window", do_delete_window, 0)
     CMD_DEF_END,
 };
 
@@ -495,6 +331,15 @@ static CmdDef dired_global_commands[] = {
 
 static int dired_init(void)
 {
+    /* inherit from list mode */
+    memcpy(&dired_mode, &list_mode, sizeof(ModeDef));
+    dired_mode.name = "dired";
+    dired_mode.instance_size = sizeof(DiredState);
+    dired_mode.display = dired_display;
+    dired_mode.mode_probe =  dired_mode_probe;
+    dired_mode.mode_init = dired_mode_init;
+    dired_mode.mode_close = dired_mode_close;
+    
     /* first register mode */
     qe_register_mode(&dired_mode);
 

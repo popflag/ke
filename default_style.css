@@ -95,6 +95,7 @@ BODY {
    background-color: #bbb;
 }
 
+/*
 @media print {
   @page         { margin: 10% }
   H1, H2, H3,
@@ -127,4 +128,4 @@ BODY {
   A:visited     { voice-family: betty, female }
   A:active      { voice-family: betty, female; pitch-range: 80; pitch: x-high }
 }
-
+*/

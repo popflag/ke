@@ -312,17 +312,29 @@ static void term_fill_rectangle(QEditScreen *s,
     int wrap = s->width - w;
     int bgcolor;
 
-    bgcolor = get_tty_color(color);
     ptr = ts->screen + y1 * s->width + x1;
-    for(y=y1;y<y2;y++) {
-        ts->line_updated[y] = 1;
-        for(x=x1;x<x2;x++) {
-            ptr->bgcolor = bgcolor;
-            ptr->ch = ' ';
-            ptr->fgcolor = 7;
-            ptr++;
+    if (color == QECOLOR_XOR) {
+        for(y=y1;y<y2;y++) {
+            ts->line_updated[y] = 1;
+            for(x=x1;x<x2;x++) {
+                ptr->bgcolor ^= 7;
+                ptr->fgcolor ^= 7;
+                ptr++;
+            }
+            ptr += wrap;
         }
-        ptr += wrap;
+    } else {
+        bgcolor = get_tty_color(color);
+        for(y=y1;y<y2;y++) {
+            ts->line_updated[y] = 1;
+            for(x=x1;x<x2;x++) {
+                ptr->bgcolor = bgcolor;
+                ptr->ch = ' ';
+                ptr->fgcolor = 7;
+                ptr++;
+            }
+            ptr += wrap;
+        }
     }
 }
 
@@ -369,8 +381,6 @@ static int term_glyph_width(QEditScreen *s, QEFont *font, unsigned int ucs)
      );
 }
 
-
-/* XXX: handle clipping */
 static void term_draw_text(QEditScreen *s, QEFont *font, 
                            int x, int y, const unsigned int *str, int len,
                            QEColor color)
@@ -391,7 +401,7 @@ static void term_draw_text(QEditScreen *s, QEFont *font,
     for (; len > 0; len--) {
         cc = *str++;
         w = term_glyph_width(s, font, cc);
-        if (x >= s->clip_x1 || (x + w) <= s->clip_x2) {
+        if (x >= s->clip_x1 && (x + w) <= s->clip_x2) {
             ptr->fgcolor = fgcolor;
             ptr->ch = cc;
             ptr++;

@@ -16,18 +16,20 @@
  * License along with this library; if not, write to the Free Software
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
-#include <stdlib.h>
-#include <stdio.h>
-#include <stdarg.h>
-#include <string.h>
-#include <unistd.h>
-#include <sys/types.h>
-#include <sys/stat.h>
-#include <dirent.h>
-#include <fnmatch.h>
-#include <ctype.h>
-
 #include "qe.h"
+#include <dirent.h>
+
+#ifdef WIN32
+
+/* XXX: not suffisant */
+int fnmatch(const char *pattern, const char *string, int flags)
+{
+    return !strcmp(pattern, string);
+}
+
+#else
+#include <fnmatch.h>
+#endif
 
 struct FindFileState {
     char path[1024];
@@ -320,6 +322,11 @@ unsigned short keycodes[] = {
     KEY_CTRL_RIGHT,
     KEY_CTRL_UP,
     KEY_CTRL_DOWN,
+    KEY_CTRL_HOME,
+    KEY_CTRL_END,
+    KEY_CTRL('_'),
+    KEY_CTRL(' '),
+    KEY_CTRL('\\'),
     KEY_BACKSPACE,
     KEY_INSERT,
     KEY_DELETE, 
@@ -330,14 +337,18 @@ unsigned short keycodes[] = {
     ' ',
     KEY_RET,
     KEY_ESC,
+    KEY_DEFAULT,
 };
 
 const char *keystr[] = {
     "left","right","up","down",
-    "C-left","C-right","C-up","C-down",
+    "C-left","C-right","C-up","C-down", 
+    "C-home", "C-end",
+    "C-_", "C-space", "C-\\",
     "backspace","insert","delete","prior","next",
-    "begin","end",
+    "home","end",
     "SPC", "RET", "ESC",
+    "default",
 };
 
 static int strtokey1(const char *p)
@@ -398,10 +409,10 @@ void keytostr(char *buf, int buf_size, int key)
     }
     if (key >= KEY_META(' ') && key <= KEY_META('~')) {
         snprintf(buf, buf_size, "M-%c", key & 0xff);
-    } else if (key == 0) {
-        pstrcpy(buf, buf_size, "C-@");
     } else if (key >= 1 && key <= 31) {
         snprintf(buf, buf_size, "C-%c", key + 'a' - 1);
+    } else if (key >= KEY_F1 && key <= KEY_F12) {
+        snprintf(buf, buf_size, "F%d", key - KEY_F1 + 1);
     } else {
         unicode_to_charset(buf, key, CHARSET_UTF8);
     }
@@ -612,4 +623,13 @@ void free_strings(StringArray *cs)
         free(cs->items[i]);
     free(cs->items);
     memset(cs, 0, sizeof(StringArray));
+}
+
+void set_color(unsigned int *buf, int len, int style)
+{
+    int i;
+
+    style <<= STYLE_SHIFT;
+    for(i=0;i<len;i++)
+        buf[i] |= style;
 }

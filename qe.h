@@ -1,3 +1,26 @@
+#ifndef QE_H
+#define QE_H
+
+#include <stdlib.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <ctype.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+
+/* OS specific defines */
+
+#ifdef WIN32
+#define snprintf _snprintf
+#define vsnprintf _vsnprintf
+#endif
+
+/************************/
+
 typedef unsigned char u8;
 struct EditState;
 
@@ -72,11 +95,13 @@ int css_get_enum(const char *str, const char *enum_str);
 
 int get_clock_ms(void);
 
+typedef int (CSSAbortFunc)(void *);
+
 /* string arrays */
 
 typedef struct StringItem {
-    char selected; /* true if selected */
     void *opaque; /* opaque data that the user can use */
+    char selected; /* true if selected */
     char str[1];
 } StringItem;
 
@@ -162,7 +187,9 @@ void load_ligatures(void);
 #define QE_POLL_MAXPIDS 16
 
 typedef struct QEPollData {
+#ifndef WIN32
     fd_set rfds, wfds, efds;
+#endif
     int timeout;
     int fd_max;
 } QEPollData;
@@ -343,8 +370,6 @@ int eb_goto_char(EditBuffer *b, int pos);
 int eb_get_char_offset(EditBuffer *b, int offset);
 void do_undo(struct EditState *s);
 
-int eb_get_line(EditBuffer *b, unsigned int *buf, int buf_size,
-                int *offset_ptr);
 int load_buffer(EditBuffer *b, const char *filename, int offset);
 int mmap_buffer(EditBuffer *b, const char *filename);
 int save_buffer(EditBuffer *b, const char *filename);
@@ -360,9 +385,26 @@ void eb_offset_callback(EditBuffer *b,
                         int offset,
                         int size);
 void eb_printf(EditBuffer *b, const char *fmt, ...);
+void eb_line_pad(EditBuffer *b, int n);
 int eb_get_str(EditBuffer *b, char *buf, int buf_size);
+int eb_get_line(EditBuffer *b, unsigned int *buf, int buf_size,
+                int *offset_ptr);
+int eb_get_strline(EditBuffer *b, char *buf, int buf_size,
+                   int *offset_ptr);
 
 /* qe module handling */
+
+#ifdef QE_MODULE
+
+/* dynamic module case */
+
+#define qe_module_init(fn) \
+	int __qe_module_init(void) { return fn(); }
+
+#define qe_module_exit(fn) \
+	void __qe_module_exit(void) { fn(); }
+
+#else /* QE_MODULE */
 
 #if defined(__GNUC__) || defined(__TINYC__)
 
@@ -390,12 +432,15 @@ int eb_get_str(EditBuffer *b, char *buf, int buf_size);
 
 #endif
 
+#endif /* QE_MODULE */
+
 /* display.c */
 
 #define KEY_META(c) ((c) | 0xe000)
 #define KEY_ESC1(c) ((c) | 0xe100)
 #define KEY_CTRLX(c) ((c) | 0xe200)
 #define KEY_CTRLXRET(c) ((c) | 0xe300)
+#define KEY_CTRLH(c) ((c) | 0xe500)
 #define KEY_CTRL(c) ((c) & 0x1f)
 #define KEY_UP    KEY_ESC1('A')
 #define KEY_DOWN  KEY_ESC1('B')
@@ -407,7 +452,18 @@ int eb_get_str(EditBuffer *b, char *buf, int buf_size);
 #define KEY_CTRL_LEFT  KEY_ESC1('d')
 #define KEY_CTRL_HOME  0xe402
 #define KEY_CTRL_END   0xe403
-#define KEY_F1    KEY_ESC1(11)
+#define KEY_F1         KEY_ESC1(11)
+#define KEY_F2         KEY_ESC1(12)
+#define KEY_F3         KEY_ESC1(13)
+#define KEY_F4         KEY_ESC1(14)
+#define KEY_F5         KEY_ESC1(15)
+#define KEY_F6         KEY_ESC1(16)
+#define KEY_F7         KEY_ESC1(17)
+#define KEY_F8         KEY_ESC1(18)
+#define KEY_F9         KEY_ESC1(19)
+#define KEY_F10        KEY_ESC1(20)
+#define KEY_F11        KEY_ESC1(21)
+#define KEY_F12        KEY_ESC1(22)
 #define KEY_BACKSPACE 127
 #define KEY_INSERT     KEY_ESC1(2)
 #define KEY_DELETE     KEY_ESC1(3)
@@ -558,6 +614,11 @@ void selection_request(QEditScreen *s);
 
 /* qe.c */
 
+/* colorize & transform a line, lower level then ColorizeFunc */
+typedef int (*GetColorizedLineFunc)(struct EditState *s, 
+                                    unsigned int *buf, int buf_size,
+                                    int offset1, int line_num);
+
 /* colorize a line : this function modifies buf to set the char
    styles. 'buf' is guaranted to have one more char after its len
    (it is either '\n' or '\0') */
@@ -607,8 +668,12 @@ typedef struct EditState {
     int indent_size;
     int interactive; /* true if interaction is done instead of editing
                         (e.g. for shell mode or HTML) */
-    /* XXX: make that private to shell mode */
-    int shell_colorize;
+    int force_highlight;  /* if true, force showing of cursor even if
+                             window not focused (list mode only) */
+    int mouse_force_highlight; /* if true, mouse can force highlight
+                                  (list mode only) */
+    /* low level colorization function */
+    GetColorizedLineFunc get_colorized_line_func;
     /* colorization function */
     ColorizeFunc colorize_func;
     /* default text style */
@@ -980,6 +1045,11 @@ void buffer_completion(StringArray *cs, const char *input);
 extern int fast_test_event_poll_flag;
 int qe_idle_poll(void);
 
+/* popup / low level window handling */
+void show_popup(EditBuffer *b);
+EditState *insert_window_left(EditBuffer *b, int width, int flags);
+EditState *find_window_right(EditState *s);
+
 /* window handling */
 void edit_close(EditState *s);
 EditState *edit_new(EditBuffer *b,
@@ -997,6 +1067,7 @@ int text_display(EditState *s, DisplayState *ds, int offset);
 void set_colorize_func(EditState *s, ColorizeFunc colorize_func);
 int get_colorized_line(EditState *s, unsigned int *buf, int buf_size,
                        int offset1, int line_num);
+void set_color(unsigned int *buf, int len, int style);
 
 void do_char(EditState *s, int key);
 void do_switch_to_buffer(EditState *s, const char *bufname);;
@@ -1024,7 +1095,14 @@ EditBuffer *new_yank_buffer(void);
 /* hex.c */
 void hex_write_char(EditState *s, int key);
 
-/* XXX: avoid this ! */
-int shell_get_colorized_line(EditState *s, unsigned int *buf, int buf_size,
-                             int offset1);
+/* list.c */
+
+extern ModeDef list_mode;
+
+void list_toggle_selection(EditState *s);
+int list_get_pos(EditState *s);
+int list_get_offset(EditState *s);
+
 void get_style(EditState *e, QEStyleDef *style, int style_index);
+
+#endif

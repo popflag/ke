@@ -59,6 +59,9 @@ typedef struct ShellState {
     int is_shell; /* only used to display final message */
 } ShellState;
 
+static int shell_get_colorized_line(EditState *e, unsigned int *buf, int buf_size,
+                                    int offset, int line_num);
+
 /* move to mode */
 static int shell_launched = 0;
 
@@ -67,7 +70,7 @@ static int shell_mode_init(EditState *s, ModeSavedData *saved_data)
     s->wrap = WRAP_TRUNCATE;
     s->interactive = 1;
     set_colorize_func(s, NULL);
-    s->shell_colorize = 1;
+    s->get_colorized_line_func = shell_get_colorized_line;
     return 0;
 }
 
@@ -450,9 +453,8 @@ static void shell_color_callback(EditBuffer *b,
     }
 }
 
-/* XXX: should inform that no state is needed to speed to color compute */
-int shell_get_colorized_line(EditState *e, unsigned int *buf, int buf_size,
-                             int offset)
+static int shell_get_colorized_line(EditState *e, unsigned int *buf, int buf_size,
+                                    int offset, int line_num)
 {
     EditBuffer *b = e->b;
     ShellState *s = b->priv_data;

@@ -1,3 +1,13 @@
+version 0.3pre8:
+
+- added help (Ctrl-h ...)
+- better isearch support (case/word, last search)
+- added bufed mode (C-x C-b)
+- simplified lists handling & added mouse support
+- improved completion (can use mouse & up/down to select entry)
+- windows version compiles (still no display)
+- added dynamic modules support (optionnal, since it adds many symbols)
+
 version 0.3pre7:
 
 - enabled multiple simultaneous shell (use M-x shell several times)
