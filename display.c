@@ -141,7 +141,7 @@ QEDisplay *probe_display(void)
 
 /* simple font cache */
 
-#define FONT_CACHE_SIZE 4
+#define FONT_CACHE_SIZE 32
 static QEFont *font_cache[FONT_CACHE_SIZE];
 static int font_cache_timestamp = 0;
 

@@ -1,3 +1,12 @@
+version 0.3pre11:
+
+- center display on cursor for isearch & replace. Repost key for
+  isearch (emacs behaviour).
+- added XML mode (colorizing of TAGs, javascript and style sheets).
+- far better XML/HTML/CSS2 support, including parametric 'content:' property.
+- added WYSIWYG DocBook mode (first use of generic CSS2 qemacs
+  renderer outside HTML mode).
+
 version 0.3pre10:
 
 - swapped C-v & M-v (Mark Burton)

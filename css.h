@@ -18,6 +18,10 @@ enum CSSDisplay {
     CSS_DISPLAY_TABLE_COLUMN_GROUP,
     CSS_DISPLAY_TABLE_CELL,
     CSS_DISPLAY_TABLE_CAPTION,
+    CSS_DISPLAY_LIST_ITEM,
+    CSS_DISPLAY_MARKER,
+    CSS_DISPLAY_INLINE_BLOCK, /* qemacs extension (CSS3 ?) */
+    CSS_DISPLAY_INLINE_TABLE,
     CSS_DISPLAY_NONE,
 };
 
@@ -29,7 +33,8 @@ enum CSSProperties {
 #define CSS_WHITE_SPACE_NORMAL  0
 #define CSS_WHITE_SPACE_PRE     1
 #define CSS_WHITE_SPACE_NOWRAP  2
-#define CSS_WHITE_SPACE_PREWRAP 3 /* qemacs extension for editing */
+#define CSS_WHITE_SPACE_PREWRAP 3 /* qemacs extension for editing
+                                     (XXX: use CSS3)*/
     CSS_direction,
 #define CSS_DIRECTION_LTR       0
 #define CSS_DIRECTION_RTL       1
@@ -141,6 +146,30 @@ enum CSSProperties {
 #define CSS_POSITION_ABSOLUTE   2
 #define CSS_POSITION_FIXED      3
     CSS_content,
+    CSS_caption_side,
+#define CSS_CAPTION_SIDE_TOP    0
+#define CSS_CAPTION_SIDE_BOTTOM 1
+#define CSS_CAPTION_SIDE_LEFT   2
+#define CSS_CAPTION_SIDE_RIGHT  3
+    CSS_marker_offset,
+    CSS_list_style_type,
+#define CSS_LIST_STYLE_TYPE_DISC        0
+#define CSS_LIST_STYLE_TYPE_CIRCLE      1
+#define CSS_LIST_STYLE_TYPE_SQUARE      2
+#define CSS_LIST_STYLE_TYPE_DECIMAL     3
+#define CSS_LIST_STYLE_TYPE_LOWER_ALPHA 4
+#define CSS_LIST_STYLE_TYPE_UPPER_ALPHA 5
+#define CSS_LIST_STYLE_TYPE_LOWER_ROMAN 6
+#define CSS_LIST_STYLE_TYPE_UPPER_ROMAN 7
+#define CSS_LIST_STYLE_TYPE_NONE        8
+    CSS_column_span, /* qemacs extension */
+    CSS_row_span,    /* qemacs extension */
+    CSS_content_alt, /* qemacs extension */
+    CSS_list_style_position,
+#define CSS_LIST_STYLE_POSITION_OUTSIDE 0
+#define CSS_LIST_STYLE_POSITION_INSIDE  1
+    CSS_counter_reset,
+    CSS_counter_increment,
     NB_PROPERTIES,
 };
 
@@ -152,24 +181,30 @@ typedef unsigned int CSSColor;
 typedef struct CSSPropertyDef {
     const char *name;
     unsigned short struct_offset; /* in CSSState */
-    unsigned char inherited;
-    unsigned char type;
-#define CSS_TYPE_AUTO          0x00000080
-#define CSS_TYPE_NOINHERIT     0x00000040
+    unsigned int type;
+#define CSS_TYPE_AUTO          0x80000000
+#define CSS_TYPE_NOINHERIT     0x40000000
 /* the four next properties will be set according to the CSS rules for
    margin, borders and padding */
-#define CSS_TYPE_FOUR          0x00000020 
-/* the same with two args */
-#define CSS_TYPE_TWO           0x00000010
-#define CSS_TYPE_MASK          0x0000000f
-#define CSS_TYPE_SPECIAL       0x00000000
+#define CSS_TYPE_FOUR          0x20000000
+#define CSS_TYPE_TWO           0x10000000 /* the same with two args */
+#define CSS_TYPE_SPECIAL       0x08000000 /* XXX: special storage needed */
+#define CSS_TYPE_INHERITED     0x04000000 /* property is inherited */
+#define CSS_TYPE_ARGS          0x02000000 /* no limit on number of args */
+/* types can be ored */
 #define CSS_TYPE_LENGTH        0x00000001
 #define CSS_TYPE_COLOR         0x00000002
-#define CSS_TYPE_ENUM          0x00000003
-#define CSS_TYPE_BORDER_STYLE  0x00000004  
-#define CSS_TYPE_FONT_FAMILY   0x00000005
-#define CSS_TYPE_BORDER_ALL    0x00000006 /* border multiple types */
-#define CSS_TYPE_STRING        0x00000007
+#define CSS_TYPE_ENUM          0x00000004
+#define CSS_TYPE_BORDER_STYLE  0x00000008  
+#define CSS_TYPE_FONT_FAMILY   0x00000010
+#define CSS_TYPE_BORDER_ENUM   0x00000020
+#define CSS_TYPE_STRING        0x00000040
+#define CSS_TYPE_INTEGER       0x00000080
+#define CSS_TYPE_ATTR          0x00000100 /* attr(x) */
+#define CSS_TYPE_COUNTER       0x00000200 /* counter(x[,type]) */
+#define CSS_TYPE_LIST_STYLE    0x00000400
+#define CSS_TYPE_IDENT         0x00000800
+
 } CSSPropertyDef;
 
 extern const CSSPropertyDef css_properties[NB_PROPERTIES];
@@ -204,22 +239,13 @@ extern const CSSPropertyDef css_properties[NB_PROPERTIES];
 #define CSS_UNIT_PT         8
 #define CSS_UNIT_PC         9
 
-/* horrible, but simple: we store EOL content (\A) as this value */
-#define CSS_CONTENT_EOL     0x01
-
-typedef union CSSPropertyValue {
-    struct {
-        int val;
-        int unit;
-    } length;
-    char *str;
-} CSSPropertyValue;
-
-typedef struct CSSProperty {
-    unsigned char property;
-    CSSPropertyValue u;
-    struct CSSProperty *next; /* may change: use array ? */
-} CSSProperty;
+/* additionnal values */
+#define CSS_VALUE_STRING     11
+#define CSS_VALUE_COUNTER    12
+#define CSS_VALUE_ATTR       13
+#define CSS_VALUE_COLOR      14
+#define CSS_VALUE_IDENT      15
+#define CSS_VALUE_INTEGER    16
 
 /* CSS identifier handling */
 typedef enum CSSIdent {
@@ -243,6 +269,29 @@ static inline unsigned int css_hash_ident(CSSIdent id, unsigned int hash_size)
 {
     return (unsigned int)id % hash_size;
 }
+
+/* property handlign */
+
+typedef struct CSSPropertyValue {
+    int type; /* see CSS_UNIT_xxx or CSS_VALUE_xxx */
+    union {
+        int val;
+        char *str;
+        CSSIdent attr_id;
+        struct {
+            CSSIdent counter_id;
+            int type;
+        } counter;
+    } u;
+} CSSPropertyValue;
+
+typedef struct CSSProperty {
+    unsigned short property;
+    unsigned short nb_values;
+    struct CSSProperty *next; /* may change: use array ? */
+    CSSPropertyValue value;   /* in fact an array, but need 
+                                 to change all the types */
+} CSSProperty;
 
 /* tag attribute handling */
 
@@ -268,7 +317,6 @@ struct CSSBox {
     int x, y; /* content position, relative to the content origin of the parent box */
     int width, height; /* content width & height */
     /* inline specific layout. Not useful in factXXX: use an union, or merge with padding_xx */
-    unsigned short baseline;
     unsigned short padding_top;
     unsigned short padding_bottom;
     unsigned char embedding_level; /* from layout: bidir embedding level */
@@ -296,6 +344,10 @@ struct CSSBox {
         } buffer;
     } u;
 };
+
+/* horrible, but simple: we store EOL content (\A) as this value. Need
+   to find a better unicode value and to store it in UTF8 */
+#define CSS_CONTENT_EOL     0x01
 
 typedef struct CSSState {
     int display;
@@ -328,9 +380,16 @@ typedef struct CSSState {
     int border_spacing_vertical;
     int line_height;
     int position;
+    int caption_side;
+    int marker_offset;
+    int list_style_type;
+    int column_span;
+    int row_span;
+    int list_style_position;
     /* after hash_next, no hashing or bulk comparisons are done */
     struct CSSState *hash_next;
     char *content;
+    char *content_alt;
 } CSSState;
 
 /* style sheet handling */
@@ -401,6 +460,12 @@ struct CSSContext;
 #define PROPS_HASH_SIZE 521
 #define PROPS_SIZE ((int)&((CSSState *)0)->hash_next)
 
+typedef struct CSSCounterValue {
+    CSSIdent counter_id;
+    int value;
+    struct CSSCounterValue *prev;
+} CSSCounterValue;
+
 typedef struct CSSContext {
     CSSStyleSheet *style_sheet;
     QEditScreen *screen;
@@ -417,6 +482,11 @@ typedef struct CSSContext {
     CSSAbortFunc *abort_func;
     void *abort_opaque;
     int nb_props; /* statistics */
+
+    /* only used during css_compute() */
+    CSSCounterValue *counter_stack_ptr;
+    CSSCounterValue *counter_stack_base;
+
     /* css attributes for the boxes are shared here */
     CSSState *hash_props[PROPS_HASH_SIZE]; 
 } CSSContext;

@@ -36,14 +36,6 @@
 /***********************************************************/
 /* CSS property parser */
 
-static void css_strtolower(char *buf, int buf_size)
-{
-    /* XXX: handle unicode */
-    while (*buf) {
-        *buf++ = tolower(*buf);
-    }
-}
-
 /* return a length and its unit. some normalization is done to limit
    the number of units. Return non zero if error. */
 static int css_get_length(int *length_ptr, int *unit_ptr, const char *p)
@@ -56,11 +48,11 @@ static int css_get_length(int *length_ptr, int *unit_ptr, const char *p)
     p1 = p;
     if (*p == '+' || *p == '-')
         p++;
-    while (isdigit(*p))
+    while (isdigit((unsigned char)*p))
         p++;
     if (*p == '.') {
         p++;
-        while (isdigit(*p))
+        while (isdigit((unsigned char)*p))
         p++;
     }
     len = p - p1;
@@ -124,6 +116,25 @@ static int css_get_length(int *length_ptr, int *unit_ptr, const char *p)
     return 0;
 }
 
+/* return the font size in CSS_UNIT_IN corresponding to size 0 <= i <= 6 */
+static int get_font_size(int i)
+{
+    int val;
+
+    val = (14 * CSS_LENGTH_FRAC_BASE) / 72;
+    i -= 2;
+    /* compute 1.2^(i-2) */
+    while (i > 0) {
+        val = (val * 12) / 10;
+        i--;
+    }
+    while (i < 0) {
+        val = (val * 10) / 12;
+        i++;
+    }
+    return val;
+}
+
 /* XXX: expand string dynamically */
 /* XXX: end of line ? */
 static char *css_parse_string(const char **pp)
@@ -155,34 +166,63 @@ static char *css_parse_string(const char **pp)
     return strdup(buf);
 }
 
-static void css_add_prop(CSSProperty ***last_prop, 
-                         int property_index, CSSPropertyValue *val_ptr)
+/* add a given number of values */
+static void css_add_prop_values(CSSProperty ***last_prop, 
+                                int property_index, 
+                                int nb_values, CSSPropertyValue *val_ptr)
 {
     CSSProperty *prop;
 
-    prop = malloc(sizeof(CSSProperty));
+    prop = malloc(sizeof(CSSProperty) + 
+                  (nb_values - 1) * sizeof(CSSPropertyValue));
     if (!prop)
         return;
     prop->property = property_index;
-    prop->u = *val_ptr;
     prop->next = NULL;
+    prop->nb_values = nb_values;
+    memcpy(&prop->value, val_ptr, nb_values * sizeof(CSSPropertyValue));
     
     **last_prop = prop;
     *last_prop = &prop->next;
 }
 
+static void css_add_prop(CSSProperty ***last_prop, 
+                         int property_index, CSSPropertyValue *val_ptr)
+{
+    css_add_prop_values(last_prop, property_index, 1, val_ptr);
+}
+
+static void css_add_prop_unit(CSSProperty ***last_prop, 
+                              int property_index, int type, int val)
+{
+    CSSPropertyValue value;
+    value.type = type;
+    value.u.val = val;
+    css_add_prop(last_prop, property_index, &value);
+}
+
+static void css_add_prop_int(CSSProperty ***last_prop, 
+                             int property_index, int val)
+{
+    css_add_prop_unit(last_prop, property_index, CSS_UNIT_NONE, val);
+}
+
 static const char border_style_enum[] = 
 "none,hidden,dotted,dashed,solid,double,groove,ridge,inset,outset";
+static const char list_style_enum[] = 
+"disc,circle,square,decimal,lower-alpha,upper-alpha,lower-roman,upper-roman,none";
+
+#define MAX_ARGS 32
 
 /* parse the properties and return a list of properties */
 static CSSProperty *css_parse_properties(const char *props_str)
 {
     const char *p;
     char property[64];
-    char buf[1024];
+    char buf[1024], buf2[64];
     int property_index, type, val, nb_args, i, unit;
     int property_index1;
-    CSSPropertyValue args[4];
+    CSSPropertyValue args[MAX_ARGS];
     CSSProperty **last_prop, *first_prop;
     const CSSPropertyDef *def;
 
@@ -226,24 +266,66 @@ static CSSProperty *css_parse_properties(const char *props_str)
                 break;
             /* more than 1 argument only if wanted */
             if (nb_args >= 1 &&
-                !(type & (CSS_TYPE_FOUR|CSS_TYPE_TWO)))
+                !(type & (CSS_TYPE_FOUR|CSS_TYPE_TWO|CSS_TYPE_ARGS)))
                 break;
             if (nb_args >= 2 &&
-                !(type & (CSS_TYPE_FOUR)))
+                !(type & (CSS_TYPE_FOUR|CSS_TYPE_ARGS)))
+                break;
+            if (nb_args >= MAX_ARGS)
                 break;
 
             if (*p == '\"' || *p == '\'') {
                 /* string parsing */
                 /* if no string expected, continue parsing */
-                if ((type & CSS_TYPE_MASK) != CSS_TYPE_STRING)
+                if (!(type & CSS_TYPE_STRING))
                     goto next;
-                args[0].str = css_parse_string(&p);
-                css_add_prop(&last_prop, property_index, &args[0]);
-                goto next;
+                args[nb_args].u.str = css_parse_string(&p);
+                unit = CSS_VALUE_STRING;
+                goto got_val;
             }
 
+            if (type & CSS_TYPE_ATTR) {
+                /* attr(x) support */
+                if (strstart(p, "attr(", &p)) {
+                    skip_spaces(&p);
+                    get_str(&p, buf, sizeof(buf), ");");
+                    if (buf[0] != '\0') {
+                        if (*p != ')')
+                            goto next;
+                        p++;
+                        css_strtolower(buf, sizeof(buf));
+                        args[nb_args].u.attr_id = css_new_ident(buf);
+                        unit = CSS_VALUE_ATTR;
+                        goto got_val;
+                    }
+                }
+            }
+
+            if (type & CSS_TYPE_COUNTER) {
+                /* counter(x[,type]) support */
+                if (strstart(p, "counter(", &p)) {
+                    skip_spaces(&p);
+                    get_str(&p, buf, sizeof(buf), ",);");
+                    args[nb_args].u.counter.type = CSS_LIST_STYLE_TYPE_DECIMAL;
+                    if (*p == ',') {
+                        p++;
+                        skip_spaces(&p);
+                        get_str(&p, buf2, sizeof(buf2), ");");
+                        val = css_get_enum(buf2, list_style_enum);
+                        if (val >= 0)
+                            args[nb_args].u.counter.type = val;
+                    }
+                    if (*p != ')')
+                        goto next;
+                    p++;
+                    args[nb_args].u.counter.counter_id = css_new_ident(buf);
+                    unit = CSS_VALUE_COUNTER;
+                    goto got_val;
+                }
+            }
             get_str(&p, buf, sizeof(buf), " ;");
 
+            unit = CSS_UNIT_NONE;
             if (type & CSS_TYPE_AUTO) {
                 if (!strcmp(buf, "auto")) {
                     val = CSS_AUTO;
@@ -256,51 +338,93 @@ static CSSProperty *css_parse_properties(const char *props_str)
                     goto got_val;
                 }
             }
-            unit = CSS_UNIT_NONE;
-            switch(type & CSS_TYPE_MASK) {
-            case CSS_TYPE_COLOR:
-                if (css_get_color(&val, buf) < 0)
-                    goto next;
-                break;
-            case CSS_TYPE_LENGTH:
-                if (css_get_length(&val, &unit, buf) < 0)
-                    goto next;
-                break;
-            case CSS_TYPE_BORDER_STYLE:
+            if (type & CSS_TYPE_INTEGER) {
+                const char *p1;
+                val = strtol(buf, (char **)&p1, 0);
+                if (*p1 == '\0') {
+                    unit = CSS_VALUE_INTEGER;
+                    goto got_val;
+                }
+            }
+            if (type & CSS_TYPE_LENGTH) {
+                if (!css_get_length(&val, &unit, buf))
+                    goto got_val;
+            }
+            if (type & CSS_TYPE_BORDER_STYLE) {
                 val = css_get_enum(buf, border_style_enum);
-                if (val < 0)
-                    goto next;
-                break;
-            case CSS_TYPE_ENUM:
+                if (val >= 0)
+                    goto got_val;
+            }
+            if (type & CSS_TYPE_LIST_STYLE) {
+                val = css_get_enum(buf, list_style_enum);
+                if (val >= 0)
+                    goto got_val;
+            }
+            if (type & CSS_TYPE_ENUM) {
                 val = css_get_enum(buf, def->name + strlen(def->name) + 1);
-                if (val < 0)
-                    goto next;
-                break;
-            case CSS_TYPE_FONT_FAMILY:
+                if (val >= 0)
+                    goto got_val;
+            }
+            if (type & CSS_TYPE_IDENT) {
+                val = css_new_ident(buf);
+                unit = CSS_VALUE_IDENT;
+                goto got_val;
+            }
+            if (type & CSS_TYPE_FONT_FAMILY) {
                 val = css_get_font_family(buf);
                 if (val == 0)
                     val = CSS_INHERIT;
+                goto got_val;
+            }
+            if (type & CSS_TYPE_COLOR) {
+                /* XXX: color parsing is not always discriminant */
+                if (!css_get_color(&val, buf)) {
+                    unit = CSS_VALUE_COLOR;
+                    goto got_val;
+                }
+            }
+            /* XXX: print error */
+            dprintf("unrecognized property value: '%s' for '%s'\n", 
+                    buf, def->name);
+            goto next;
+        got_val:
+            /* specific handling may be necessary. We do them here */
+            switch(property_index) {
+            case CSS_font_size:
+                if (unit == CSS_UNIT_NONE) {
+                    if (val == 7) {
+                        /* smaller */
+                        unit = CSS_UNIT_PERCENT;
+                        val = (CSS_LENGTH_FRAC_BASE * 10) / 12;
+                    } else if (val == 8) {
+                        /* larger */
+                        unit = CSS_UNIT_PERCENT;
+                        val = (CSS_LENGTH_FRAC_BASE * 12) / 10;
+                    } else if (val >= 0) {
+                        unit = CSS_UNIT_IN;
+                        val = get_font_size(val);
+                    } else {
+                    goto next;
+                    }
+                }
                 break;
-            case CSS_TYPE_BORDER_ALL:
-                /* special handling of border property: we accept
-                   style/color/length */
-                if (!css_get_length(&val, &unit, buf)) {
-                    property_index1 = property_index + 
-                        CSS_border_width - CSS_border;
-                } else if (!css_get_color(&val, buf)) {
-                    unit = CSS_UNIT_NONE;
+            case CSS_border:
+            case CSS_border_left:
+            case CSS_border_top:
+            case CSS_border_right:
+            case CSS_border_bottom:
+                if (unit == CSS_VALUE_COLOR) {
                     property_index1 = property_index + 
                         CSS_border_color - CSS_border;
-                } else {
-                    unit = CSS_UNIT_NONE;
-                    val = css_get_enum(buf, border_style_enum);
-                    if (val < 0)
-                        goto next;
+                } else if (unit == CSS_UNIT_NONE) {
                     property_index1 = property_index + 
                         CSS_border_style - CSS_border;
+                } else {
+                    property_index1 = property_index + 
+                        CSS_border_width - CSS_border;
                 }
-                args[0].length.val = val;
-                args[0].length.unit = unit;
+                args[0].type = unit;
+                args[0].u.val = val;
                 if (property_index == CSS_border) {
                     for(i=0;i<4;i++) 
                         css_add_prop(&last_prop, property_index1 + 1 + i, 
@@ -310,16 +434,17 @@ static CSSProperty *css_parse_properties(const char *props_str)
                 }
                 /* parse next args without storing them */
                 continue;
-            default:
-                /* not handled */
-                goto next;
             }
-        got_val:
-            args[nb_args].length.val = val;
-            args[nb_args].length.unit = unit;
+
+            args[nb_args].type = unit;
+            if (unit != CSS_VALUE_STRING &&
+                unit != CSS_VALUE_ATTR &&
+                unit != CSS_VALUE_COUNTER) {
+                args[nb_args].u.val = val;
+            }
             nb_args++;
         }
-        if ((type & CSS_TYPE_MASK) == CSS_TYPE_BORDER_ALL)
+        if (type & CSS_TYPE_SPECIAL)
             goto next;
 
         if (type & CSS_TYPE_FOUR) {
@@ -361,6 +486,9 @@ static CSSProperty *css_parse_properties(const char *props_str)
                 args[1] = args[0];
             for(i=0;i<2;i++) 
                 css_add_prop(&last_prop, property_index + 1 + i, &args[i]);
+        } else if (type & CSS_TYPE_ARGS) {
+            /* unbounded number of args */
+            css_add_prop_values(&last_prop, property_index, nb_args, args);
         } else {
             css_add_prop(&last_prop, property_index, &args[0]);
         }
@@ -377,26 +505,22 @@ static CSSProperty *css_parse_properties(const char *props_str)
 void css_dump_properties(CSSProperty *prop)
 {
     const CSSPropertyDef *def;
-    int val;
+    int val, j;
+    CSSPropertyValue *value;
 
     while (prop != NULL) {
         def = css_properties + prop->property;
-        val = prop->u.length.val;
+        val = prop->value.u.val;
         printf("%s: ", def->name);
         if (val == CSS_AUTO) {
             printf("auto");
         } else if (val == CSS_INHERIT) {
             printf("inherit");
         } else {
-            switch(def->type & CSS_TYPE_MASK) {
-            case CSS_TYPE_COLOR:
-                printf("#%06X", val);
-                break;
-            case CSS_TYPE_LENGTH:
-                switch(prop->u.length.unit) {
-                default:
-                    printf("%d", val);
-                    break;
+            value = &prop->value;
+            for(j=0;j<prop->nb_values;j++) {
+                val = value->u.val;
+                switch(value->type) {
                 case CSS_UNIT_EX:
                     printf("%0.1fex", (double)val / CSS_LENGTH_FRAC_BASE);
                     break;
@@ -406,43 +530,65 @@ void css_dump_properties(CSSProperty *prop)
                 case CSS_UNIT_PERCENT:
                     printf("%0.0f%%", (double)val / CSS_LENGTH_FRAC_BASE);
                     break;
-                }
-                break;
-            case CSS_TYPE_ENUM:
-                {
-                    const char *p, *p1;
-                    int i, len;
-                    char buf[100];
-
-                    p = def->name + strlen(def->name) + 1;
-                    i = 0;
-                    for(;;) {
-                        p1 = strchr(p, ',');
-                        if (i == val) {
-                            if (!p1)
-                                len = strlen(p);
-                            else
-                                len = p1 - p;
-                            memcpy(buf, p, len);
-                            buf[len] = '\0';
-                            printf("%s", buf);
-                            break;
+                case CSS_VALUE_COLOR:
+                    printf("#%06X", val);
+                    break;
+                case CSS_UNIT_NONE:
+                    {
+                        const char *p, *p1;
+                        int i, len;
+                        char buf[100];
+                        
+                        if (def->type & CSS_TYPE_BORDER_STYLE)
+                            p = border_style_enum;
+                        else
+                            p = def->name + strlen(def->name) + 1;
+                        i = 0;
+                        for(;;) {
+                            p1 = strchr(p, ',');
+                            if (i == val) {
+                                if (!p1)
+                                    len = strlen(p);
+                                else
+                                    len = p1 - p;
+                                memcpy(buf, p, len);
+                                buf[len] = '\0';
+                                printf("%s", buf);
+                                break;
+                            }
+                            if (!p1) {
+                                printf("[%d]", val);
+                                break;
+                            }
+                            i++;
+                            p = p1 + 1;
                         }
-                        if (!p1) {
-                            printf("[%d]", val);
-                            break;
-                        }
-                        i++;
-                        p = p1 + 1;
                     }
+                    break;
+                case CSS_VALUE_STRING:
+                    printf("\"%s\"", value->u.str);
+                    break;
+                case CSS_VALUE_ATTR:
+                    printf("attr(%s)", css_ident_str(value->u.attr_id));
+                    break;
+                case CSS_VALUE_COUNTER:
+                    printf("counter(%s,%d)", 
+                           css_ident_str(value->u.counter.counter_id), 
+                           value->u.counter.type);
+                    break;
+                case CSS_VALUE_INTEGER:
+                    printf("%d", val);
+                    break;
+                case CSS_VALUE_IDENT:
+                    printf("%s", css_ident_str(value->u.attr_id));
+                    break;
+                default:
+                    printf("[%d]", val);
+                    break;
                 }
-                break;
-            case CSS_TYPE_STRING:
-                printf("\"%s\"", prop->u.str);
-                break;
-            default:
-                printf("[%d]", val);
-                break;
+                if (j != (prop->nb_values - 1))
+                    printf(" ");
+                value++;
             }
         }
         printf("; ");
@@ -575,7 +721,7 @@ static void read_ident(CSSBuffer *b, int *ch_ptr, char *ident, int ident_size)
         if (!((c >= 'A' && c <= 'Z') ||
               (c >= 'a' && c <= 'z') ||
               (c >= '0' && c <= '9') ||
-              c == '*' || c == '_'))
+              c == '*' || c == '_' || c == '-'))
             break;
         if ((q - ident) < ident_size - 1)
             *q++ = c;
@@ -677,8 +823,9 @@ void css_merge_style_sheet(CSSStyleSheet *s, CSSStyleSheet *a)
         /* add css properties */
         first_p = NULL;
         plast_p = &first_p;
-        for(p = e->props; p != NULL; p = p->next)
-            css_add_prop(&plast_p, p->property, &p->u);
+        for(p = e->props; p != NULL; p = p->next) {
+            css_add_prop_values(&plast_p, p->property, p->nb_values, &p->value);
+        }
         e1->props = first_p;
     }
 }
@@ -1081,7 +1228,62 @@ enum XMLParseState {
     XML_STATE_COMMENT2,
     XML_STATE_STYLE,
     XML_STATE_SCRIPT,
+    XML_STATE_WAIT_EOT,
 };
+
+#define STRING_BUF_SIZE 4096
+//#define STRING_BUF_SIZE 256
+
+/* string buffer optimized for strings lengths <= STRING_BUF_SIZE */
+typedef struct StringBuffer {
+    unsigned char *buf;
+    int allocated_size;
+    int size;
+    unsigned char buf1[STRING_BUF_SIZE];
+} StringBuffer;
+
+static inline void strbuf_init(StringBuffer *b)
+{
+    b->buf = b->buf1;
+    b->allocated_size = STRING_BUF_SIZE;
+    b->size = 0;
+}
+
+static inline void strbuf_reset(StringBuffer *b)
+{
+    if (b->buf != b->buf1)
+        free(b->buf);
+    strbuf_init(b);
+}
+
+static void strbuf_addch1(StringBuffer *b, int ch)
+{
+    int size1;
+    unsigned char *ptr;
+
+    size1 = b->allocated_size + STRING_BUF_SIZE;
+    ptr = b->buf;
+    if (b->buf == b->buf1)
+        ptr = NULL;
+    ptr = realloc(ptr, size1);
+    if (ptr) {
+        if (b->buf == b->buf1)
+            memcpy(ptr, b->buf1, STRING_BUF_SIZE);
+        b->buf = ptr;
+        b->allocated_size = size1;
+        b->buf[b->size++] = ch;
+    }
+}
+
+static inline void strbuf_addch(StringBuffer *b, int ch)
+{
+    if (b->size < b->allocated_size) {
+        /* fast case */
+        b->buf[b->size++] = ch;
+    } else {
+        strbuf_addch1(b, ch);
+    }
+}
 
 struct XMLState {
     CSSBox *root_box;
@@ -1091,10 +1293,10 @@ struct XMLState {
                                    add to that */
     enum XMLParseState state;
     int line_num;
-    char *buf_ptr;
-    char buf[4096];
     CSSAbortFunc *abort_func; 
     void *abort_opaque;
+    int base_font; /* XXX: is it correct ? */
+    StringBuffer str;
 };
 
 /* start xml parsing */
@@ -1112,11 +1314,24 @@ XMLState *xml_begin(CSSStyleSheet *style_sheet, int flags,
     s->state = XML_STATE_TEXT;
     s->box = NULL;
     s->style_sheet = style_sheet;
-    s->buf_ptr = s->buf;
+    strbuf_init(&s->str);
     s->line_num = 1;
     s->abort_func = abort_func;
     s->abort_opaque = abort_opaque;
+    s->base_font = 3;
     return s;
+}
+
+static CSSAttribute *box_new_attr(CSSIdent attr_id, const char *value)
+{
+    CSSAttribute *attr;
+    attr = malloc(sizeof(CSSAttribute) + strlen(value));
+    if (!attr)
+        return NULL;
+    attr->attr = attr_id;
+    attr->next = NULL;
+    strcpy(attr->value, value);
+    return attr;
 }
 
 static const char *css_attr_str(CSSBox *box, CSSIdent attr_id)
@@ -1153,27 +1368,92 @@ static int css_attr_int(CSSBox *box, CSSIdent attr_id, int def_val)
     if (!str)
         return def_val;
     val = strtol(str, (char **)&p, 10);
-    if (p == str)
+    /* exclude non numeric inputs (for example percentages) */
+    if (*p != '\0')
         return def_val;
     return val;
+}
+
+
+/* simplistic HTML table border handling */
+void html_table_borders(CSSBox *box, int border, int padding)
+{
+    CSSProperty **last_prop;
+    CSSBox *box1;
+
+    if (box->tag == CSS_ID_td) {
+        last_prop = &box->properties;
+        while (*last_prop != NULL)
+            last_prop = &(*last_prop)->next;
+        if (border >= 1) {
+            css_add_prop_unit(&last_prop, CSS_border_left_width, 
+                              CSS_UNIT_PIXEL, border);
+            css_add_prop_unit(&last_prop, CSS_border_right_width, 
+                              CSS_UNIT_PIXEL, border);
+            css_add_prop_unit(&last_prop, CSS_border_top_width,
+                              CSS_UNIT_PIXEL, border);
+            css_add_prop_unit(&last_prop, CSS_border_bottom_width, 
+                              CSS_UNIT_PIXEL, border);
+
+            css_add_prop_int(&last_prop, CSS_border_left_style, 
+                             CSS_BORDER_STYLE_RIDGE);
+            css_add_prop_int(&last_prop, CSS_border_right_style, 
+                             CSS_BORDER_STYLE_RIDGE);
+            css_add_prop_int(&last_prop, CSS_border_top_style, 
+                             CSS_BORDER_STYLE_RIDGE);
+            css_add_prop_int(&last_prop, CSS_border_bottom_style, 
+                             CSS_BORDER_STYLE_RIDGE);
+        }
+        if (padding >= 1) {
+            css_add_prop_unit(&last_prop, CSS_padding_left, 
+                              CSS_UNIT_PIXEL, padding);
+            css_add_prop_unit(&last_prop, CSS_padding_right,
+                              CSS_UNIT_PIXEL, padding);
+            css_add_prop_unit(&last_prop, CSS_padding_top,
+                              CSS_UNIT_PIXEL, padding);
+            css_add_prop_unit(&last_prop, CSS_padding_bottom,
+                              CSS_UNIT_PIXEL, padding);
+        }
+    }
+
+    if (box->content_type == CSS_CONTENT_TYPE_CHILDS) {
+        for(box1 = box->u.child.first; box1 != NULL; box1 = box1->next) {
+            html_table_borders(box1, border, padding);
+        }
+    }
 }
 
 #define DEFAULT_IMG_WIDTH  32
 #define DEFAULT_IMG_HEIGHT 32
 
-static void html_eval_tag(CSSBox *box)
+static void html_eval_tag(XMLState *s, CSSBox *box)
 {
     const char *value;
     CSSProperty *first_prop, **last_prop;
-    int width, height, color, val;
+    int width, height, color, val, type;
+    int border, padding;
     CSSPropertyValue arg;
 
     first_prop = NULL;
     last_prop = &first_prop;
     switch(box->tag) {
     case CSS_ID_img:
-        /* set special content */
+    parse_img:
         box->content_type = CSS_CONTENT_TYPE_IMAGE;
+        /* set alt content */
+        value = css_attr_str(box, CSS_ID_alt);
+        if (!value) {
+            /* if no alt, display the name of the image */
+            value = css_attr_str(box, CSS_ID_src);
+            if (value)
+                value = basename(value);
+        }
+        if (value && value[0] != '\0') {
+            arg.type = CSS_VALUE_STRING;
+            arg.u.str = strdup(value);
+            css_add_prop(&last_prop, CSS_content_alt, &arg);
+        }
+        
         width = css_attr_int(box, CSS_ID_width, 0);
         if (width <= 0)
             width = DEFAULT_IMG_WIDTH;
@@ -1181,40 +1461,250 @@ static void html_eval_tag(CSSBox *box)
         if (height <= 0)
             height = DEFAULT_IMG_HEIGHT;
 
-        arg.length.val = width;
-        arg.length.unit = CSS_UNIT_PIXEL;
-        css_add_prop(&last_prop, CSS_width, &arg);
+        css_add_prop_unit(&last_prop, CSS_width, 
+                          CSS_UNIT_PIXEL, width);
+        css_add_prop_unit(&last_prop, CSS_height, 
+                          CSS_UNIT_PIXEL, height);
 
-        arg.length.val = height;
-        arg.length.unit = CSS_UNIT_PIXEL;
-        css_add_prop(&last_prop, CSS_height, &arg);
+        /* border */
+        val = css_attr_int(box, CSS_ID_border, -1);
+        if (val >= 0) {
+            css_add_prop_unit(&last_prop, CSS_border_left_width,
+                              CSS_UNIT_PIXEL, val);
+            css_add_prop_unit(&last_prop, CSS_border_right_width,
+                              CSS_UNIT_PIXEL, val);
+            css_add_prop_unit(&last_prop, CSS_border_top_width,
+                              CSS_UNIT_PIXEL, val);
+            css_add_prop_unit(&last_prop, CSS_border_bottom_width,
+                              CSS_UNIT_PIXEL, val);
 
-        /* floating images */
-        value = css_attr_strlower(box, CSS_ID_align);
-        if (value) {
-            val = css_get_enum(value, "left,right");
-            if (val >= 0) {
-                arg.length.val = val + CSS_FLOAT_LEFT;
-                arg.length.unit = CSS_UNIT_NONE;
-                css_add_prop(&last_prop, CSS_float, &arg);
-            }
+            css_add_prop_int(&last_prop, CSS_border_left_style,
+                             CSS_BORDER_STYLE_SOLID);
+            css_add_prop_int(&last_prop, CSS_border_right_style,
+                             CSS_BORDER_STYLE_SOLID);
+            css_add_prop_int(&last_prop, CSS_border_top_style,
+                             CSS_BORDER_STYLE_SOLID);
+            css_add_prop_int(&last_prop, CSS_border_bottom_style,
+                             CSS_BORDER_STYLE_SOLID);
+        }
+        /* margins */
+        val = css_attr_int(box, CSS_ID_hspace, -1);
+        if (val >= 0) {
+            css_add_prop_unit(&last_prop, CSS_margin_left,
+                              CSS_UNIT_PIXEL, val);
+            css_add_prop_unit(&last_prop, CSS_margin_right,
+                              CSS_UNIT_PIXEL, val);
+        }
+        val = css_attr_int(box, CSS_ID_vspace, -1);
+        if (val >= 0) {
+            css_add_prop_unit(&last_prop, CSS_margin_top, 
+                              CSS_UNIT_PIXEL, val);
+            css_add_prop_unit(&last_prop, CSS_margin_bottom,
+                              CSS_UNIT_PIXEL, val);
         }
         break;
     case CSS_ID_body:
         value = css_attr_str(box, CSS_ID_text);
         if (value && !css_get_color(&color, value)) {
-            arg.length.val = color;
-            arg.length.unit = CSS_UNIT_NONE;
-            css_add_prop(&last_prop, CSS_color, &arg);
+            css_add_prop_int(&last_prop, CSS_color, color);
+        }
+        /* we handle link by adding a new stylesheet entry */
+        value = css_attr_str(box, CSS_ID_link);
+        if (value && !css_get_color(&color, value)) {
+            CSSStyleSheetEntry *e;
+            CSSSimpleSelector ss1, *ss = &ss1;
+            CSSProperty **last_prop;
+            CSSStyleSheetAttributeEntry **plast_attr;
+
+            /* specific to <a href="xxx"> tag */
+            memset(ss, 0, sizeof(CSSSimpleSelector));
+            ss->tag = CSS_ID_a;
+            plast_attr = &ss->attrs;
+            add_attribute(&plast_attr, CSS_ID_href, CSS_ATTR_OP_SET, "");
+                          
+            e = add_style_entry(s->style_sheet, ss, CSS_MEDIA_ALL);
+
+            /* add color property */
+            last_prop = &e->props;
+            css_add_prop_int(&last_prop, CSS_color, color);
         }
         break;
     case CSS_ID_font:
+    case CSS_ID_basefont:
+        /* size */
+        value = css_attr_str(box, CSS_ID_size);
+        if (value) {
+            val = strtol(value, NULL, 10);
+            if (value[0] == '+' || value[0] == '-') {
+                /* relative size */
+                val += s->base_font;
+            }
+            if (val < 1)
+                val = 1;
+            else if (val > 7)
+                val = 7;
+            if (box->tag == CSS_ID_basefont)
+                s->base_font = val;
+            /* XXX: incorrect for basefont */
+            css_add_prop_unit(&last_prop, CSS_font_size, 
+                              CSS_UNIT_IN, get_font_size(val - 1));
+        }
+            
+        /* color */
         value = css_attr_str(box, CSS_ID_color);
         if (value && !css_get_color(&color, value)) {
-            arg.length.val = color;
-            arg.length.unit = CSS_UNIT_NONE;
-            css_add_prop(&last_prop, CSS_color, &arg);
+            css_add_prop_int(&last_prop, CSS_color, color);
         }
+        break;
+    case CSS_ID_br:
+        value = css_attr_strlower(box, CSS_ID_clear);
+        if (value) {
+            val = css_get_enum(value, "none,left,right,all");
+            if (val >= 0) {
+                css_add_prop_int(&last_prop, CSS_clear, val + CSS_CLEAR_NONE);
+            }
+        }
+        break;
+    case CSS_ID_table:
+        val = css_attr_int(box, CSS_ID_width, -1);
+        if (val >= 0) {
+            css_add_prop_unit(&last_prop, CSS_width,
+                              CSS_UNIT_PIXEL, val);
+        }
+        border = css_attr_int(box, CSS_ID_border, -1);
+        if (border >= 0) {
+            css_add_prop_unit(&last_prop, CSS_border_left_width, 
+                              CSS_UNIT_PIXEL, border);
+            css_add_prop_unit(&last_prop, CSS_border_right_width,
+                              CSS_UNIT_PIXEL, border);
+            css_add_prop_unit(&last_prop, CSS_border_top_width,
+                              CSS_UNIT_PIXEL, border);
+            css_add_prop_unit(&last_prop, CSS_border_bottom_width,
+                              CSS_UNIT_PIXEL, border);
+            css_add_prop_int(&last_prop, CSS_border_left_style,
+                             CSS_BORDER_STYLE_GROOVE);
+            css_add_prop_int(&last_prop, CSS_border_right_style,
+                             CSS_BORDER_STYLE_GROOVE);
+            css_add_prop_int(&last_prop, CSS_border_top_style,
+                             CSS_BORDER_STYLE_GROOVE);
+            css_add_prop_int(&last_prop, CSS_border_bottom_style,
+                             CSS_BORDER_STYLE_GROOVE);
+            /* cell have a border of 1 pixel width */
+            if (border > 1)
+                border = 1;
+        }
+        val = css_attr_int(box, CSS_ID_cellspacing, -1);
+        if (val >= 0) {
+            css_add_prop_unit(&last_prop, CSS_border_spacing_horizontal, 
+                              CSS_UNIT_PIXEL, val);
+            css_add_prop_unit(&last_prop, CSS_border_spacing_vertical,
+                              CSS_UNIT_PIXEL, val);
+        }
+        padding = css_attr_int(box, CSS_ID_cellpadding, -1);
+        /* apply border styles to each cell (cannot be done exactly by
+           CSS) */
+        if (border >= 1 || padding >= 1)
+            html_table_borders(box, border, padding);
+        break;
+
+    case CSS_ID_col:
+    case CSS_ID_colgroup:
+        val = css_attr_int(box, CSS_ID_width, -1);
+        if (val >= 0) {
+            css_add_prop_unit(&last_prop, CSS_width, CSS_UNIT_PIXEL, val);
+        }
+        break;
+    case CSS_ID_td:
+        val = css_attr_int(box, CSS_ID_width, -1);
+        if (val >= 0) {
+            css_add_prop_unit(&last_prop, CSS_width, CSS_UNIT_PIXEL, val);
+        }
+        val = css_attr_int(box, CSS_ID_height, -1);
+        if (val >= 0) {
+            css_add_prop_unit(&last_prop, CSS_height, CSS_UNIT_PIXEL, val);
+        }
+        break;
+
+    case CSS_ID_ol:
+    case CSS_ID_li:
+        /* NOTE: case is important */
+        value = css_attr_str(box, CSS_ID_type);
+        if (value) {
+            val = css_get_enum(value, "1,a,A,i,I");
+            if (val >= 0) {
+                val += CSS_LIST_STYLE_TYPE_DECIMAL;
+                css_add_prop_int(&last_prop, CSS_list_style_type, val);
+            }
+        }
+        break;
+        /* controls */
+
+    case CSS_ID_button:
+        type = CSS_ID_submit;
+        value = css_attr_strlower(box, CSS_ID_type);
+        if (value)
+            type = css_new_ident(value);
+        if (type != CSS_ID_button && type != CSS_ID_reset)
+            type = CSS_ID_submit;
+        goto parse_input;
+    case CSS_ID_input:
+        type = CSS_ID_text;
+        value = css_attr_strlower(box, CSS_ID_type);
+        if (value) {
+            type = css_new_ident(value);
+        } else {
+            CSSAttribute *attr;
+            /* NOTE: we add an attribute for css rules */
+            attr = box_new_attr(CSS_ID_type, "text");
+            if (attr) {
+                attr->next = box->attrs;
+                box->attrs = attr;
+            }
+        }
+            
+    parse_input:
+        if (type == CSS_ID_image)
+            goto parse_img;
+        if (type == CSS_ID_button ||
+            type == CSS_ID_reset ||
+            type == CSS_ID_submit ||
+            type == CSS_ID_text ||
+            type == CSS_ID_password ||
+            type == CSS_ID_file) {
+            /* put text inside the box (XXX: use attr() in content
+               attribute ? */
+            value = css_attr_str(box, CSS_ID_value);
+            if (value) {
+                css_set_text_string(box, value);
+            }
+        }
+        /* size */
+        if (type == CSS_ID_text ||
+            type == CSS_ID_password) {
+            val = css_attr_int(box, CSS_ID_size, 10);
+            css_add_prop_unit(&last_prop, CSS_width,
+                              CSS_UNIT_EM, val << CSS_LENGTH_FRAC_BITS);
+        }
+        break;
+    case CSS_ID_textarea:
+        val = css_attr_int(box, CSS_ID_cols, 10);
+        if (val < 1)
+            val = 1;
+        css_add_prop_unit(&last_prop, CSS_width, 
+                          CSS_UNIT_EM, val << CSS_LENGTH_FRAC_BITS);
+
+        val = css_attr_int(box, CSS_ID_rows, 1);
+        if (val < 1)
+            val = 1;
+        css_add_prop_unit(&last_prop, CSS_height, 
+                          CSS_UNIT_EM, val << CSS_LENGTH_FRAC_BITS);
+        break;
+    case CSS_ID_select:
+        val = css_attr_int(box, CSS_ID_size, 1);
+        if (val < 1)
+            val = 1;
+        css_add_prop_unit(&last_prop, CSS_height, 
+                          CSS_UNIT_EM, val << CSS_LENGTH_FRAC_BITS);
         break;
     default:
         break;
@@ -1223,21 +1713,59 @@ static void html_eval_tag(CSSBox *box)
     /* generic attributes */
     value = css_attr_str(box, CSS_ID_bgcolor);
     if (value && !css_get_color(&color, value)) {
-        arg.length.val = color;
-        arg.length.unit = CSS_UNIT_NONE;
-        css_add_prop(&last_prop, CSS_background_color, &arg);
+        css_add_prop_int(&last_prop, CSS_background_color, color);
     }
     value = css_attr_strlower(box, CSS_ID_align);
     if (value) {
-        val = css_get_enum(value, "left,right,center");
+        switch(box->tag) {
+        case CSS_ID_caption:
+            /* use caption-side property for captions */
+            val = css_get_enum(value, "top,bottom,left,right");
+            if (val >= 0) {
+                css_add_prop_int(&last_prop, CSS_caption_side, val);
+            }
+            break;
+        case CSS_ID_img:
+            /* floating images */
+            val = css_get_enum(value, "left,right");
+            if (val >= 0) {
+                css_add_prop_int(&last_prop, CSS_float, val + CSS_FLOAT_LEFT);
+            }
+            break;
+        case CSS_ID_table:
+            val = css_get_enum(value, "left,right,center");
+            if (val == CSS_TEXT_ALIGN_LEFT || val == CSS_TEXT_ALIGN_RIGHT) {
+                css_add_prop_int(&last_prop, CSS_float, val + CSS_FLOAT_LEFT);
+            } else if (val == CSS_TEXT_ALIGN_CENTER) {
+                css_add_prop_int(&last_prop, CSS_margin_left, CSS_AUTO);
+                css_add_prop_int(&last_prop, CSS_margin_right, CSS_AUTO);
+            }
+            break;
+        default:
+            val = css_get_enum(value, "left,right,center");
+            if (val >= 0) {
+                css_add_prop_int(&last_prop, CSS_text_align, val);
+            }
+            break;
+        }
+    }
+    value = css_attr_strlower(box, CSS_ID_valign);
+    if (value) {
+        val = css_get_enum(value, "baseline,,,top,,middle,bottom");
         if (val >= 0) {
-            arg.length.val = val;
-            arg.length.unit = CSS_UNIT_NONE;
-            css_add_prop(&last_prop, CSS_text_align, &arg);
+            css_add_prop_int(&last_prop, CSS_vertical_align, val);
         }
     }
 
-    /* XXX: add other common tags/attributes */
+    val = css_attr_int(box, CSS_ID_colspan, 1);
+    if (val > 1) {
+        css_add_prop_unit(&last_prop, CSS_column_span, CSS_VALUE_INTEGER, val);
+    }
+    val = css_attr_int(box, CSS_ID_rowspan, 1);
+    if (val > 1) {
+        css_add_prop_unit(&last_prop, CSS_row_span, CSS_VALUE_INTEGER, val);
+    }
+
     value = css_attr_str(box, CSS_ID_style);
     if (value) {
         *last_prop = css_parse_properties(value);
@@ -1331,7 +1859,7 @@ static int parse_tag(XMLState *s, const char *buf)
             if (och != '\'' && och != '\"') {
                 if (!s->is_html)
                     return -1;
-                get_str(&p, value, sizeof(value), " \t\n\r/<>");
+                get_str(&p, value, sizeof(value), " \t\n\r<>");
             } else {
                 p++;
                 q = value;
@@ -1351,12 +1879,11 @@ static int parse_tag(XMLState *s, const char *buf)
         } else {
             value[0] = '\0';
         }
-        attr = malloc(sizeof(CSSAttribute) + strlen(value));
-        attr->attr = css_new_ident(attr_name);
-        attr->next = NULL;
-        strcpy(attr->value, value);
-        *pattr = attr;
-        pattr = &attr->next;
+        attr = box_new_attr(css_new_ident(attr_name), value);
+        if (attr) {
+            *pattr = attr;
+            pattr = &attr->next;
+        }
     }
 
     /* close some tags (correct HTML mistakes) */
@@ -1371,6 +1898,7 @@ static int parse_tag(XMLState *s, const char *buf)
                 box1 = s->box;
                 while (box1 != NULL &&
                        css_get_enum(css_ident_str(box1->tag), ct->tag_closed) >= 0) {
+                    html_eval_tag(s, box1);
                     box1 = box1->parent;
                 }
                 if (box1) {
@@ -1404,22 +1932,23 @@ static int parse_tag(XMLState *s, const char *buf)
                         css_tag == CSS_ID_form ||
                         css_tag == CSS_ID_base ||
                         css_tag == CSS_ID_input ||
+                        css_tag == CSS_ID_basefont ||
                         css_tag == CSS_ID_img))) {
     end_of_tag:
         if (s->box) {
-            if (s->is_html) {
-                html_eval_tag(s->box);
-            }
             box1 = s->box;
             if (s->is_html) {
                 /* close all non matching tags */
-                while (box1 != NULL && box1->tag != css_tag)
+                while (box1 != NULL && box1->tag != css_tag) {
+                    html_eval_tag(s, box1);
                     box1 = box1->parent;
+                }
                 if (!box1) {
-                    if (strcmp(tag, "FORM") != 0)
+                    if (css_tag != CSS_ID_form)
                         xml_error(s, "unmatched closing tag </%s>", 
                                   css_ident_str(css_tag));
                 } else {
+                    html_eval_tag(s, box1);
                     s->box = box1->parent;
                 }
             } else {
@@ -1435,19 +1964,16 @@ static int parse_tag(XMLState *s, const char *buf)
     return XML_STATE_TEXT;
 }
 
-static void flush_text(XMLState *s)
+static void flush_text(XMLState *s, const char *buf)
 {
     CSSBox *box, *box1;
     
-    *s->buf_ptr = '\0';
-    s->buf_ptr = s->buf;
-
     box = s->box;
     /* if no current box, discard */
     if (!box)
         return;
 
-    if (s->buf[0] == '\0')
+    if (buf[0] == '\0')
         return;
 
     css_make_child_box(box);
@@ -1459,7 +1985,7 @@ static void flush_text(XMLState *s)
     } else {
         box1 = box;
     }
-    css_set_text_string(box1, s->buf);
+    css_set_text_string(box1, buf);
 }
 
 static void flush_text_buffer(XMLState *s, int offset0, int offset1)
@@ -1521,7 +2047,7 @@ static int xml_parse_internal(XMLState *s, char *buf,
         }
         /* increment line number to signal errors */
         if (ch == '\n') {
-            /* well, not opaque, but we test abort here */
+            /* well, should add counter, but we test abort here */
             if (s->abort_func(s->abort_opaque))
                 return -1;
             s->line_num++;
@@ -1534,21 +2060,21 @@ static int xml_parse_internal(XMLState *s, char *buf,
 
         case XML_STATE_TAG:
             if (ch == '>') {
-                *s->buf_ptr = '\0';
-                ret = parse_tag(s, s->buf);
+                strbuf_addch(&s->str, '\0');
+                ret = parse_tag(s, s->str.buf);
                 switch(ret) {
                 case XML_STATE_TEXT:
                 xml_text:
+                    strbuf_reset(&s->str);
                     s->state = XML_STATE_TEXT;
-                    s->buf_ptr = s->buf;
                     text_offset_start = offset;
                     break;
                 case XML_STATE_STYLE:
-                    s->buf_ptr = s->buf;
+                    strbuf_reset(&s->str);
                     s->state = XML_STATE_STYLE;
                     break;
                 case XML_STATE_SCRIPT:
-                    s->buf_ptr = s->buf;
+                    strbuf_reset(&s->str);
                     s->state = XML_STATE_SCRIPT;
                     break;
                 default:
@@ -1556,15 +2082,13 @@ static int xml_parse_internal(XMLState *s, char *buf,
                     goto xml_error;
                 }
             } else {
-                if (s->buf_ptr < s->buf + sizeof(s->buf) - 1) {
-                    *s->buf_ptr++ = ch;
-                    /* test comment */
-                    if ((s->buf_ptr - s->buf) == 3 &&
-                        s->buf[0] == '!' &&
-                        s->buf[1] == '-' &&
-                        s->buf[2] == '-') {
-                        s->state = XML_STATE_COMMENT;
-                    }
+                strbuf_addch(&s->str, ch);
+                /* test comment */
+                if (s->str.size == 3 &&
+                    s->str.buf[0] == '!' &&
+                    s->str.buf[1] == '-' &&
+                    s->str.buf[2] == '-') {
+                    s->state = XML_STATE_COMMENT;
                 }
             }
             break;
@@ -1572,17 +2096,17 @@ static int xml_parse_internal(XMLState *s, char *buf,
             if (ch == '<') {
                 /* XXX: not strictly correct with comments : should
                    not flush if comment */
-                if (buf)
-                    flush_text(s);
-                else
+                if (buf) {
+                    strbuf_addch(&s->str, '\0');
+                    flush_text(s, s->str.buf);
+                    strbuf_reset(&s->str);
+                } else {
                     flush_text_buffer(s, text_offset_start, offset0);
+                }
                 s->state = XML_STATE_TAG;
             } else {
                 if (buf) {
-                    if (s->buf_ptr >= s->buf + sizeof(s->buf) - 2) {
-                        flush_text(s);
-                    }
-                    *s->buf_ptr++ = ch;
+                    strbuf_addch(&s->str, ch);
                 }
             }
             break;
@@ -1605,44 +2129,38 @@ static int xml_parse_internal(XMLState *s, char *buf,
             break;
         case XML_STATE_STYLE:
             {
-                int len, taglen = 8;
+                int len, taglen = 7;
                 
-                len = s->buf_ptr - s->buf;
-                if (len < sizeof(s->buf) - 1) {
-                    *s->buf_ptr++ = ch;
-                    len++;
-                } else {
-                    s->state = XML_STATE_ERROR;
-                    goto xml_error;
-                }
+                strbuf_addch(&s->str, ch);
+                len = s->str.size;
                 if (len >= taglen && 
-                    !xml_tagcmp(s->buf_ptr - taglen, "</STYLE>")) {
-                    s->buf_ptr[-taglen] = '\0';
+                    !xml_tagcmp(s->str.buf + len - taglen, "</STYLE")) {
+                    s->str.buf[len - taglen] = '\0';
                     if (s->style_sheet) {
-                        css_parse_style_sheet(s->style_sheet, s->buf);
+                        css_parse_style_sheet(s->style_sheet, s->str.buf);
                     }
-                    goto xml_text;
+                    s->state = XML_STATE_WAIT_EOT;
                 }
             }
             break;
         case XML_STATE_SCRIPT:
             {
-                int len, taglen = 9;
-                len = s->buf_ptr - s->buf;
-                if (len < sizeof(s->buf) - 1) {
-                    *s->buf_ptr++ = ch;
-                    len++;
-                } else {
-                    s->state = XML_STATE_ERROR;
-                    goto xml_error;
-                }
+                int len, taglen = 8;
+
+                strbuf_addch(&s->str, ch);
+                len = s->str.size;
                 if (len >= taglen && 
-                    !xml_tagcmp(s->buf_ptr - taglen, "</SCRIPT>")) {
-                    s->buf_ptr[-taglen] = '\0';
+                    !xml_tagcmp(s->str.buf + len - taglen, "</SCRIPT")) {
+                    s->str.buf[len - taglen] = '\0';
                     /* XXX: handle script */
-                    goto xml_text;
+                    s->state = XML_STATE_WAIT_EOT;
                 }
             }
+            break;
+        case XML_STATE_WAIT_EOT:
+            /* wait end of tag */
+            if (ch == '>')
+                    goto xml_text;
             break;
         }
     }
@@ -1659,7 +2177,9 @@ CSSBox *xml_end(XMLState *s)
 {
     CSSBox *root_box;
 
+    strbuf_reset(&s->str);
     root_box = s->root_box;
+    
     free(s);
     return root_box;
 }

@@ -273,6 +273,14 @@ void skip_spaces(const char **pp)
     *pp = p;
 }
 
+/* need this for >= 256 */
+static inline int utoupper(int c)
+{
+    if (c >= 'a' && c <= 'z')
+        c += 'A' - 'a';
+    return c;
+}
+
 int strstart(const char *str, const char *val, const char **ptr)
 {
     const char *p, *q;
@@ -284,7 +292,41 @@ int strstart(const char *str, const char *val, const char **ptr)
         p++;
         q++;
     }
-    *ptr = p;
+    if (ptr)
+        *ptr = p;
+    return 1;
+}
+
+int stristart(const char *str, const char *val, const char **ptr)
+{
+    const char *p, *q;
+    p = str;
+    q = val;
+    while (*q != '\0') {
+        if (utoupper((unsigned char)*p) != utoupper((unsigned char )*q))
+            return 0;
+        p++;
+        q++;
+    }
+    if (ptr)
+        *ptr = p;
+    return 1;
+}
+
+int ustristart(const unsigned int *str, const char *val, const unsigned int **ptr)
+{
+    const unsigned int *p;
+    const char *q;
+    p = str;
+    q = val;
+    while (*q != '\0') {
+        if (utoupper(*p) != utoupper(*q))
+            return 0;
+        p++;
+        q++;
+    }
+    if (ptr)
+        *ptr = p;
     return 1;
 }
 
@@ -379,10 +421,10 @@ static int strtokey1(const char *p)
         if (!strcmp(p, keystr[i]))
             return keycodes[i];
     }
-    if (p[0] == 'f' && isdigit(p[1])) {
+    if (p[0] == 'f' && isdigit((unsigned char)p[1])) {
         p++;
         n = *p - '0';
-        if (isdigit(p[1]))
+        if (isdigit((unsigned char)p[1]))
             n = n * 10 + *p - '0';
         if (n == 0)
             n = 1;
@@ -491,7 +533,7 @@ int css_get_color(int *color_ptr, const char *p)
     }
     
     rgba[3] = 0xff;
-    if (isxdigit(*p)) {
+    if (isxdigit((unsigned char)*p)) {
         goto parse_num;
     } else if (*p == '#') {
         /* handle '#' notation */
@@ -548,12 +590,15 @@ int css_get_color(int *color_ptr, const char *p)
 int css_get_font_family(const char *str)
 {
     int v;
-    if (!strcasecmp(str, "serif"))
+    if (!strcasecmp(str, "serif") ||
+        !strcasecmp(str, "times"))
         v = QE_FAMILY_SERIF;
-    else if (!strcasecmp(str, "sans"))
+    else if (!strcasecmp(str, "sans") ||
+             !strcasecmp(str, "arial"))
         v = QE_FAMILY_SANS;
     else if (!strcasecmp(str, "fixed") ||
-             !strcasecmp(str, "monospace"))
+             !strcasecmp(str, "monospace") ||
+             !strcasecmp(str, "courier"))
         v = QE_FAMILY_FIXED;
     else
         v = 0; /* inherit */
@@ -653,3 +698,12 @@ void set_color(unsigned int *buf, int len, int style)
     for(i=0;i<len;i++)
         buf[i] |= style;
 }
+
+void css_strtolower(char *buf, int buf_size)
+{
+    /* XXX: handle unicode */
+    while (*buf) {
+        *buf++ = tolower(*buf);
+    }
+}
+

@@ -36,8 +36,7 @@ features that even big editors lack :
   (as XEmacs). X Input methods supported. Xft extension supported for
   anti aliased font display.
 
-- Small! Full version: 125KB big. Basic version (without
-  bidir/unicode scripts/input/X11/C/Shell/HTML): 56KB.
+- Small!
 
 ----------------------------------------------------------
                      Key Bindings
@@ -87,20 +86,23 @@ dynamically linked. Most of qemacs features are in fact statically
 linked plugins.
 
 ----------------------------------------------------------
-                     HTML/CSS
+                     XML/HTML/CSS2
 ----------------------------------------------------------
 
-The HTML/CSS renderer has the following features and known
+The XML/HTML/CSS2 renderer has the following features and known
 limitations:
 
 - The parse errors are written in buffer '*xml-error*'.
-- CSS2 support (some limitations, but sufficient for simple documents
-  editing): can use <STYLE> tag and STYLE attribute in tags.
-- Table support with only 'fixed' layout algorithm.
+- Strict XML parser or relaxed mode for HTML pages.
+- Integrated HTML to CSS2 converter so that the renderer do not depend
+  on HTML quirks.
+- Quite complete CSS2 support (including generated content and
+  counters).
+- Table support with both 'fixed' and 'auto' layout algorithms.
 - 'tty' and 'screen' CSS2 medias are supported.
 - Bidirectionnal UTF8 support needs testing.
 - Cannot load external resources (e.g. style sheets) from other files.
-- No image handling (only a rectangle is drawn).
+- No image handling (only a rectangle with 'ALT' name is drawn).
 - No javascript.
 - No frames.
 

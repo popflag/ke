@@ -759,18 +759,22 @@ static void html_callback(EditBuffer *b,
     hs->up_to_date = 0;
 }
     
-void load_default_style_sheet(HTMLState *hs)
+void load_default_style_sheet(HTMLState *hs, const char *stylesheet_str)
 {
     CSSStyleSheet *style_sheet;
 
     style_sheet = css_new_style_sheet();
 
-    css_parse_style_sheet(style_sheet, qe_default_style_sheet);
+    css_parse_style_sheet(style_sheet, stylesheet_str);
 
     hs->default_style_sheet = style_sheet;
 }
 
-static int html_mode_init(EditState *s, ModeSavedData *saved_data)
+/* graphical XML/CSS mode init. is_html is TRUE to tell that specific HTML
+   quirks are needed in the parser. */
+int gxml_mode_init(EditState *s, 
+                   ModeSavedData *saved_data,
+                   int is_html, const char *default_stylesheet)
 {
     HTMLState *hs = s->mode_data;
 
@@ -786,10 +790,15 @@ static int html_mode_init(EditState *s, ModeSavedData *saved_data)
     }
 
     eb_add_callback(s->b, html_callback, s);
-    load_default_style_sheet(hs);
+    load_default_style_sheet(hs, default_stylesheet);
 
     hs->up_to_date = 0;
     return 0;
+}
+
+static int html_mode_init(EditState *s, ModeSavedData *saved_data)
+{
+    return gxml_mode_init(s, saved_data, 1, qe_default_style_sheet);
 }
 
 static void html_mode_close(EditState *s)
@@ -805,31 +814,24 @@ static void html_mode_close(EditState *s)
     css_free_style_sheet(hs->default_style_sheet);
 }
 
-static int xml_tagcmp(const char *s1, const char *s2)
+/* search for HTML tag */
+static int html_mode_probe(ModeProbeData *p1)
 {
-    int d;
-    while (*s2) {
-        d = *s2 - toupper(*s1);
-        if (d)
-            return d;
-        s2++;
-        s1++;
-    }
-    return 0;
-}
+    const unsigned char *p = p1->buf;
+    int c, score;
 
-static int html_mode_probe(ModeProbeData *p)
-{
-    char *buf = p->buf;
-    
-    if (p->buf_size >= 9 &&
-        (!xml_tagcmp(buf, "<HTML") ||
-         !memcmp(buf, "<?xml", 5) ||
-         !xml_tagcmp(buf, "<!DOCTYPE"))) {
-        return 100;
-    } else {
-        return 0;
+    score = 0;
+    for(;;) {
+        c = *p;
+        if (c == '\0')
+            break;
+	if (c < 32 && (c != '\r' && c != '\n' && c != '\t' && c != '\e'))
+            return 0;
+        if (stristart(p, "<HTML", NULL))
+            score = 100;
+        p++;
     }
+    return score;
 }
 
 /* XXX: only works in insert mode */

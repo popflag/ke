@@ -26,6 +26,10 @@ CONFIG_ALL_KMAPS=y
 #
 CONFIG_HTML=y
 #
+# Define it to include graphical docbook mode
+#
+CONFIG_DOCBOOK=y
+#
 # Define it to include dynamic loaded module support
 #
 #CONFIG_DLL=y
@@ -49,6 +53,10 @@ prefix=/usr/local
 ########################################################
 # do not modify after this
 
+ifdef CONFIG_DOCBOOK
+CONFIG_HTML=y
+endif
+
 ifdef CONFIG_TINY
 CONFIG_X11=
 CONFIG_ALL_MODES=
@@ -67,7 +75,7 @@ CONFIG_DLL=
 EXE=.exe
 endif
 
-QE_VERSION=0.3pre10
+QE_VERSION=0.3pre11
 
 DEFINES+=-DQE_VERSION=\"$(QE_VERSION)\"
 
@@ -94,7 +102,7 @@ OBJS+= tty.o
 endif
 
 ifdef CONFIG_ALL_MODES
-OBJS+= unihex.o c_mode.o mpeg.o bufed.o
+OBJS+= unihex.o clang.o xml.o mpeg.o bufed.o
 ifndef CONFIG_WIN32
 OBJS+= shell.o dired.o 
 endif
@@ -111,6 +119,10 @@ endif
 
 ifdef CONFIG_HTML
 OBJS+=css.o cssparse.o html.o default_style.o
+endif
+
+ifdef CONFIG_DOCBOOK
+OBJS+=docbook.o docbook_style.o
 endif
 
 ifdef CONFIG_UNICODE_JOIN
@@ -141,9 +153,9 @@ qe.o: qe.c qe.h qfribidi.h
 
 html.o: html.c css.h qe.h
 
-css.o: css.c css.h qfribidi.h 
+css.o: css.c css.h qfribidi.h cssid.h
 
-cssparse.o: cssparse.c css.h
+cssparse.o: cssparse.c css.h cssid.h
 
 charset.o: charset.c qe.h
 
@@ -181,8 +193,9 @@ cfb.h hex.c charset.c html.c qe.c htmlent.h qe.h tty.c \
 css.c cssid.h indic.c unicode_join.c css.h input.c qeconfig.h \
 cssparse.c qeend.c unihex.c arabic.c csstoqe.c kmaptoqe.c util.c \
 bufed.c default_style.c qestyles.h x11.c buffer.c ligtoqe.c \
-qfribidi.c c_mode.c dired.c list.c qfribidi.h cfb.c \
+qfribidi.c clang.c xml.c dired.c list.c qfribidi.h cfb.c \
 display.c mpeg.c shell.c \
+docbook.c docbook.css docbook_style.c \
 unifont.lig kmaps default_style.css xterm-146-dw-patch \
 ligatures \
 tests/HELLO.txt tests/TestPage.txt tests/test-hebrew \
@@ -211,7 +224,10 @@ csstoqe: csstoqe.c
 	$(HOST_CC) $(CFLAGS) -o $@ $<
 
 default_style.c: default_style.css csstoqe
-	./csstoqe < $< > $@
+	./csstoqe qe_default_style_sheet < $< > $@
+
+docbook_style.c: docbook.css csstoqe
+	./csstoqe docbook_style < $< > $@
 
 #
 # build ligature table

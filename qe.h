@@ -58,7 +58,11 @@ int find_resource_file(char *path, int path_size, const char *pattern);
 char *pstrcpy(char *buf, int buf_size, const char *s);
 char *pstrcat(char *buf, int buf_size, const char *s);
 void skip_spaces(const char **pp);
+int ustristart(const unsigned int *str, const char *val, const unsigned int **ptr);
 int strstart(const char *str, const char *val, const char **ptr);
+int stristart(const char *str, const char *val, const char **ptr);
+void css_strtolower(char *buf, int buf_size);
+
 void get_str(const char **pp, char *buf, int buf_size, const char *stop);
 int strtokey(const char **pp);
 void keytostr(char *buf, int buf_size, int key);
@@ -844,6 +848,7 @@ typedef struct QEmacsState {
     int macro_keys_size;
     int macro_key_index; /* -1 means no macro is being executed */
     int colorize_selection;
+    int ungot_key;
     /* yank buffers */
     EditBuffer *yank_buffers[NB_YANK_BUFFERS];
     int yank_current;
@@ -865,8 +870,8 @@ typedef struct KeyDef {
     unsigned int keys[1];
 } KeyDef;
 
-int get_raw_key(QEditScreen *s);
 int get_key(QEditScreen *s);
+void unget_key(int key);
 
 /* command definitions */
 
@@ -1117,5 +1122,20 @@ int list_get_pos(EditState *s);
 int list_get_offset(EditState *s);
 
 void get_style(EditState *e, QEStyleDef *style, int style_index);
+
+/* c_mode.c */
+void c_colorize_line(unsigned int *buf, int len, 
+                     int *colorize_state_ptr, int state_only);
+
+/* xml.c */
+int xml_mode_probe(ModeProbeData *p1);
+
+/* html.c */
+extern ModeDef html_mode;
+
+int gxml_mode_init(EditState *s, 
+                   ModeSavedData *saved_data,
+                   int is_html, const char *default_stylesheet);
+
 
 #endif

@@ -1,6 +1,6 @@
 /*
  * C mode for QEmacs.
- * Copyright (c) 2001 Fabrice Bellard.
+ * Copyright (c) 2001, 2002 Fabrice Bellard.
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -22,8 +22,9 @@ static const char c_keywords[] =
 "|auto|break|case|const|continue|do|else|enum|extern|for|goto|"
 "if|register|return|static|struct|switch|typedef|union|volatile|while|";
 
+/* NOTE: 'var' is added for javascript */
 static const char c_types[] = 
-"|char|double|float|int|long|unsigned|short|signed|void|";
+"|char|double|float|int|long|unsigned|short|signed|void|var|";
 
 static int get_c_keyword(char *buf, int buf_size, unsigned int **pp)
 {
@@ -51,7 +52,7 @@ static int get_c_keyword(char *buf, int buf_size, unsigned int **pp)
     return q - buf;
 }
 
-/* color colorization states */
+/* colorization states */
 enum {
     C_COMMENT = 1,
     C_STRING,

@@ -830,6 +830,24 @@ void text_scroll_up_down(EditState *s, int dir)
     perform_scroll_up_down(s, dir * h);
 }
 
+/* center the cursor in the window */
+/* XXX: make it generic to all modes */
+void center_cursor(EditState *s)
+{
+    CursorContext cm;
+
+    /* only apply to text modes */
+    if (!s->mode->text_display)
+        return;
+
+    get_cursor_pos(s, &cm);
+    if (cm.xc == NO_CURSOR)
+        return;
+
+    /* try to center display */
+    perform_scroll_up_down(s, -((s->height / 2) - cm.yc));
+}
+
 /* called each time the cursor could be displayed */
 typedef struct {
     int yd;
@@ -2332,7 +2350,7 @@ void set_colorize_func(EditState *s, ColorizeFunc colorize_func)
 #endif
 
 #define RLE_EMBEDDINGS_SIZE    128
-#define COLORED_MAX_LINE_SIZE  256
+#define COLORED_MAX_LINE_SIZE  1024
 
 int text_display(EditState *s, DisplayState *ds, int offset)
 {
@@ -3549,7 +3567,7 @@ void get_default_path(EditState *s, char *buf, int buf_size)
 
 void do_load1(EditState *s, const char *filename1, int kill_buffer)
 {
-    char buf[1024];
+    char buf[1025];
     char filename[1024];
     int len, best_probe_percent, percent, ret, saved;
     ModeDef *m, *selected_mode;
@@ -3619,7 +3637,8 @@ void do_load1(EditState *s, const char *filename1, int kill_buffer)
     }
 
     /* autodetect mode */
-    len = eb_read(b, 0, buf, sizeof(buf));
+    len = eb_read(b, 0, buf, sizeof(buf) - 1);
+    buf[len] = '\0'; /* add a trailing '\0' to ease text testing */
     m = first_mode;
     selected_mode = NULL;
     best_probe_percent = 0;
@@ -3921,6 +3940,7 @@ void do_isearch(EditState *s, int dir)
         *uq = '\0';
 
         /* display text */
+        center_cursor(s);
         edit_display(s->qe_state);
 
         put_status(NULL, ubuf);
@@ -3980,7 +4000,9 @@ void do_isearch(EditState *s, int dir)
                     s->b->mark = start_offset;
                 }
                 put_status(s, "Marked");
-                /* XXX: should repost key */
+                /* repost key */
+                if (ch != KEY_RET)
+                    unget_key(ch);
                 goto the_end;
             } else {
             addch:
@@ -4081,6 +4103,7 @@ void do_query_replace(EditState *s)
 
         /* display text */
         s->offset = found_offset;
+        center_cursor(s);
         edit_display(s->qe_state);
 
         put_status(NULL, "Query replace %s with %s: ", 
@@ -4909,11 +4932,26 @@ void mouse_event(QEEvent *ev)
 }
 #endif
 
+/* put key in the unget buffer so that get_key() will return it */
+void unget_key(int key)
+{
+    QEmacsState *qs = &qe_state;
+    qs->ungot_key = key;
+}
+
 int get_key(QEditScreen *s)
 {
     QEmacsState *qs = &qe_state;
     QEEvent ev;
     int key;
+
+    /* unget key handling (only one entry in the unget buffer now) */
+    if (qs->ungot_key != -1) {
+        key = qs->ungot_key;
+        qs->ungot_key = -1;
+        return key;
+    }
+
  redo:
     if (qs->macro_key_index == -1) {
         qe_get_event(&ev);
@@ -5375,7 +5413,8 @@ int main(int argc, char **argv)
         pstrcat(qe_state.res_path, sizeof(qe_state.res_path), "/.qe");
     }
     qe_state.macro_key_index = -1; /* no macro executing */
-
+    qe_state.ungot_key = -1; /* no unget key */
+    
     charset_init();
     init_input_methods();
     load_ligatures();

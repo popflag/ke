@@ -419,7 +419,7 @@ static QEFont *term_open_font(QEditScreen *s, int style, int size)
     const char *family;
     XFontStruct *xfont;
     QEFont *font;
-    char buf[512], buf1[32];
+    char buf[512];
     int count, found, dist, dist_min, i, size1;
     char **list;
     const char *p;
@@ -440,7 +440,9 @@ static QEFont *term_open_font(QEditScreen *s, int style, int size)
         family = "times";
         break;
     }
+#if 0
     for(i=0;i<2;i++) {
+        char buf1[32];
         if (i == 0)
             snprintf(buf1, sizeof(buf1), "%d", size * 10);
         else
@@ -454,7 +456,16 @@ static QEFont *term_open_font(QEditScreen *s, int style, int size)
     }
     if (i == 2)
         goto fail;
-
+#else
+    /* note: we do not want the X server to scale the font (usually
+       ugly result), so we do not ask a given size */
+    snprintf(buf, sizeof(buf),
+             "-*-%s-*-*-*-*-*-%s-*-*-*-*-*-*", 
+             family, "*");
+    list = XListFonts(display, buf, 256, &count);
+    if (count == 0)
+        goto fail;
+#endif
     /* iterate thru each font and select closer one */
     found = 0;
     dist_min = MAXINT;

@@ -1,10 +1,10 @@
 General TODO:
 ------------
+- selection highlight in only one window
 - bufed segfault
-- center screen in M-%
-- isearch: C-a, C-w ... should work
 - improve speed of text renderer / improve truncate mode (merge some
   good parts with CSS renderer ?). Suppress CRC hack (not reliable).
+- add custom memory handling functions.
 
 C TODO:
 ------
@@ -18,19 +18,18 @@ C TODO:
 HTML TODO:
 ---------
 
-- XML text edit mode (minimum = colorize)
+- find a way to free content/content_alt. increment/reset CSS2
+  counters in correct order.
 
-- add more HTML -> CSS rules (ALT for images, <FONT>, ...)
+- finish layout: reactivate bidir and merge min/max compute.
 
-- add doc book mode
+- find slashdot <CITE> bug
 
 - OPTIMIZE eb_nextc et al (big speed improvement).
 
 - polish end of line offset support.
 
-- store absolute pos each box.
-
-- better float handling
+- store absolute pos in each box.
 
 Ideas:
 -----
