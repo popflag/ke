@@ -1,7 +1,17 @@
+version 0.3:
+- added Latex mode (Martin Hedenfalk)
+- added '/' in directory completion (Martin Hedenfalk)
+- fixed offset when loading buffer (Martin Hedenfalk)
+- error when loading DLL (Martin Hedenfalk)
+- added toggle full screen command (bound to C-x f or f if suitable)
+  (useful for image/video modes)
+- added toggle-mode-line.
+- various image/video mode fixes.
+- began separating the libqhtml library from the qemacs core
+
 version 0.3pre13:
 
-- added FFmpeg based image and audio-video modes.
-- added FFmpeg based configure script.
+- added FFmpeg based image and audio/video modes.
 - added C-o, M-d, M-backspace, C-g for minibuffer exit and space for
   completion in minibuffer (thanks to Leigh L. Klotz).
 - 'Busy' state is indicated with a 'B' in status (-B:--).

@@ -433,7 +433,18 @@ static void image_move_up_down(EditState *s, int dir)
     int d;
 
     /* move 10% */
-    d = s->width / 10;
+    d = s->height / 10;
+    if (d < 1)
+        d = 1;
+    update_pos(s, 0, -dir * d);
+}
+
+static void image_scroll_up_down(EditState *s, int dir)
+{
+    int d;
+
+    /* move 50% */
+    d = s->height / 2;
     if (d < 1)
         d = 1;
     update_pos(s, 0, -dir * d);
@@ -605,6 +616,7 @@ ModeDef image_mode = {
     display: image_display,
     move_up_down: image_move_up_down,
     move_left_right: image_move_left_right,
+    scroll_up_down: image_scroll_up_down,
     data_type: &image_data_type,
     mode_line: image_mode_line,
 };
@@ -622,6 +634,8 @@ static int image_init(void)
     eb_register_data_type(&image_data_type);
     qe_register_mode(&image_mode);
     qe_register_cmd_table(image_commands, "image");
+    /* additionnal mode specific keys */
+    qe_register_binding('f', "toggle-full-screen", "image");
     return 0;
 }
 

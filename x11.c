@@ -53,6 +53,8 @@ static Window window;
 static GC gc, gc_pixmap;
 static XWindowAttributes attr;
 static int event_mask;
+static int screen_width, screen_height;
+static int last_window_width, last_window_height, last_window_x, last_window_y;
 static XIM xim; /* X11 input method */
 static XIC xic; /* X11 input context */
 static Pixmap dbuffer;
@@ -200,6 +202,8 @@ static int term_init(QEditScreen *s, int w, int h)
 
     bg = BlackPixel(display, xscreen);
     fg = WhitePixel(display, xscreen);
+    screen_width = DisplayWidth(display, xscreen);
+    screen_height = DisplayHeight(display, xscreen);
 
     /* At this point, we should be able to ask for metrics */
     if (font_ptsize)
@@ -357,7 +361,6 @@ static int term_init(QEditScreen *s, int w, int h)
     xv_init(s);
 #endif
     fd = ConnectionNumber(display);
-    
     set_read_handler(fd, x11_handle_event, s);
     return 0;
 }
@@ -999,6 +1002,31 @@ static void term_flush(QEditScreen *s)
 #endif
 }
 
+static void x11_full_screen(QEditScreen *s, int full_screen)
+{
+    XWindowAttributes attr;
+    Window win;
+
+    XGetWindowAttributes(display, window, &attr);
+    if (full_screen) {
+        if ((attr.width != screen_width || attr.height != screen_height)) {
+            /* store current window position and size */
+	    XTranslateCoordinates(display, window, attr.root, 0, 0,
+                                  &last_window_x, &last_window_y, &win);
+            last_window_width = attr.width;
+            last_window_height = attr.height;
+            XMoveResizeWindow(display, window, 
+                              0, 0, screen_width, screen_height);
+        }
+    } else if (!full_screen) {
+        if (attr.width == screen_width && attr.height == screen_height) {
+            XMoveResizeWindow(display, window, 
+                              last_window_x, last_window_y, 
+                              last_window_width, last_window_height);
+        }
+    }
+}
+
 static void term_selection_activate(QEditScreen *s)
 {
     /* own selection from now */
@@ -1140,199 +1168,201 @@ static void x11_handle_event(void *opaque)
     int shift, ctrl, meta, len, key;
     QEEvent ev1, *ev = &ev1;
 
-    if (!XPending(display))
-        return;
-    XNextEvent(display, &xev);
-    switch(xev.type) {
-    case ConfigureNotify:
-        {
-            int w, h;
-            w = xev.xconfigure.width;
-            h = xev.xconfigure.height;
-            term_resize(s, w, h);
-            goto expose_event;
-        }
-    case Expose:
-    expose_event:
-    ev->expose_event.type = QE_EXPOSE_EVENT;
-    qe_handle_event(ev);
-    break;
-            
-    case ButtonPress:
-    case ButtonRelease:
-        {
-            XButtonEvent *xe = (XButtonEvent *)&xev;
-            if (xev.type == ButtonPress)
-                ev->button_event.type = QE_BUTTON_PRESS_EVENT;
-            else
-                ev->button_event.type = QE_BUTTON_RELEASE_EVENT;
-            ev->button_event.x = xe->x;
-            ev->button_event.y = xe->y;
-            switch(xe->button) {
-            case Button1:
-                ev->button_event.button = QE_BUTTON_LEFT;
-                break;
-            case Button2:
-                ev->button_event.button = QE_BUTTON_MIDDLE;
-                break;
-            case Button3:
-                ev->button_event.button = QE_BUTTON_RIGHT;
-                break;
-            case Button4:
-                ev->button_event.button = QE_WHEEL_UP;
-                break;
-            case Button5:
-                ev->button_event.button = QE_WHEEL_DOWN;
-                break;
-            default:
-                return;
+    for(;;) {
+        if (!XPending(display))
+            return;
+        XNextEvent(display, &xev);
+        switch(xev.type) {
+        case ConfigureNotify:
+            {
+                int w, h;
+                w = xev.xconfigure.width;
+                h = xev.xconfigure.height;
+                term_resize(s, w, h);
+                goto expose_event;
             }
-        }
+        case Expose:
+        expose_event:
+        ev->expose_event.type = QE_EXPOSE_EVENT;
         qe_handle_event(ev);
         break;
-    case MotionNotify:
-        {
-            XMotionEvent *xe = (XMotionEvent *)&xev;
-            ev->button_event.type = QE_MOTION_EVENT;
-            ev->button_event.x = xe->x;
-            ev->button_event.y = xe->y;
+        
+        case ButtonPress:
+        case ButtonRelease:
+            {
+                XButtonEvent *xe = (XButtonEvent *)&xev;
+                if (xev.type == ButtonPress)
+                    ev->button_event.type = QE_BUTTON_PRESS_EVENT;
+                else
+                    ev->button_event.type = QE_BUTTON_RELEASE_EVENT;
+                ev->button_event.x = xe->x;
+                ev->button_event.y = xe->y;
+                switch(xe->button) {
+                case Button1:
+                    ev->button_event.button = QE_BUTTON_LEFT;
+                    break;
+                case Button2:
+                    ev->button_event.button = QE_BUTTON_MIDDLE;
+                    break;
+                case Button3:
+                    ev->button_event.button = QE_BUTTON_RIGHT;
+                    break;
+                case Button4:
+                    ev->button_event.button = QE_WHEEL_UP;
+                break;
+                case Button5:
+                    ev->button_event.button = QE_WHEEL_DOWN;
+                    break;
+                default:
+                    return;
+                }
+            }
             qe_handle_event(ev);
-        }
-        break;
-        /* selection handling */
-    case SelectionClear:
-        {
-            /* ask qemacs to stop visual notification of selection */
-            ev->type = QE_SELECTION_CLEAR_EVENT;
-            qe_handle_event(ev);
-        }
-        break;
-    case SelectionRequest:
-        selection_send((XSelectionRequestEvent *)&xev);
-        break;
-    case KeyPress:
+            break;
+        case MotionNotify:
+            {
+                XMotionEvent *xe = (XMotionEvent *)&xev;
+                ev->button_event.type = QE_MOTION_EVENT;
+                ev->button_event.x = xe->x;
+                ev->button_event.y = xe->y;
+                qe_handle_event(ev);
+            }
+            break;
+            /* selection handling */
+        case SelectionClear:
+            {
+                /* ask qemacs to stop visual notification of selection */
+                ev->type = QE_SELECTION_CLEAR_EVENT;
+                qe_handle_event(ev);
+            }
+            break;
+        case SelectionRequest:
+            selection_send((XSelectionRequestEvent *)&xev);
+            break;
+        case KeyPress:
 #ifdef X_HAVE_UTF8_STRING
-        /* only present since XFree 4.0.2 */
-        {
-            Status status;
-            len = Xutf8LookupString(xic, (XKeyEvent *)&xev, buf,
+            /* only present since XFree 4.0.2 */
+            {
+                Status status;
+                len = Xutf8LookupString(xic, (XKeyEvent *)&xev, buf,
+                                        sizeof(buf),
+                                        &keysym, &status);
+            }
+#else
+            {
+                static XComposeStatus status;
+                len = XLookupString((XKeyEvent *)&xev, buf,
                                     sizeof(buf),
                                     &keysym, &status);
-        }
-#else
-        {
-            static XComposeStatus status;
-            len = XLookupString((XKeyEvent *)&xev, buf,
-                                sizeof(buf),
-                                &keysym, &status);
-        }
+            }
 #endif
-        shift = (xev.xkey.state & ShiftMask);
-        ctrl = (xev.xkey.state & ControlMask);
-        meta = (xev.xkey.state & Mod1Mask);
+            shift = (xev.xkey.state & ShiftMask);
+            ctrl = (xev.xkey.state & ControlMask);
+            meta = (xev.xkey.state & Mod1Mask);
 
-        if (ctrl) {
-            switch(keysym) {
-            case XK_Right:
-                key = KEY_CTRL_RIGHT;
-                goto got_key;
-            case XK_Left:
-                key = KEY_CTRL_LEFT;
-                goto got_key;
-            case XK_Home:
-                key = KEY_CTRL_HOME;
-                goto got_key;
-            case XK_End:
-                key = KEY_CTRL_END;
-                goto got_key;
-            default:
-                if (len > 0) {
-                    key = buf[0];
+            if (ctrl) {
+                switch(keysym) {
+                case XK_Right:
+                    key = KEY_CTRL_RIGHT;
                     goto got_key;
-                }
-                break;
-            }
-        } else if (meta) {
-            switch(keysym) {
-            case XK_BackSpace:
-                key = KEY_META(KEY_BACKSPACE);
-                goto got_key;
-            default:
-                if (keysym >= ' ' && keysym <= '~') {
-                    key = KEY_META(' ') + keysym - ' ';
+                case XK_Left:
+                    key = KEY_CTRL_LEFT;
                     goto got_key;
-                }
-                break;
-            }
-        } else {
-            switch(keysym) {
-            case XK_F1:
-            case XK_F2:
-            case XK_F3:
-            case XK_F4:
-            case XK_F5:
-            case XK_F6:
-            case XK_F7:
-            case XK_F8:
-            case XK_F9:
-            case XK_F10:
-            case XK_F11:
-            case XK_F12:
-                key = KEY_F1 + keysym - XK_F1;
-                goto got_key;
-            case XK_Up:
-                key = KEY_UP;
-                goto got_key;
-            case XK_Down:
-                key = KEY_DOWN;
-                goto got_key;
-            case XK_Right:
-                key = KEY_RIGHT;
-                goto got_key;
-            case XK_Left:
-                key = KEY_LEFT;
-                goto got_key;
-            case XK_BackSpace:
-                key = KEY_BACKSPACE;
-                goto got_key;
-            case XK_Insert:
-                key = KEY_INSERT;
-                goto got_key;
-            case XK_Delete:
-                key = KEY_DELETE;
-                goto got_key;
-            case XK_Home:
-                key = KEY_HOME;
-                goto got_key;
-            case XK_End:
-                key = KEY_END;
-                goto got_key;
-            case XK_Prior:
-                key = KEY_PAGEUP;
-                goto got_key;
-            case XK_Next:
-                key = KEY_PAGEDOWN;
-                goto got_key;
-            case XK_ISO_Left_Tab:
-                key = KEY_SHIFT_TAB;
-                goto got_key;
-            default:
-                if (len > 0) {
-#ifdef X_HAVE_UTF8_STRING
-                    {
-                        const char *p = buf;
-                        buf[len] = '\0';
-                        key = utf8_decode(&p);
+                case XK_Home:
+                    key = KEY_CTRL_HOME;
+                    goto got_key;
+                case XK_End:
+                    key = KEY_CTRL_END;
+                    goto got_key;
+                default:
+                    if (len > 0) {
+                        key = buf[0];
+                        goto got_key;
                     }
-#else
-                    key = buf[0];
-#endif
-                got_key:
-                    ev->key_event.type = QE_KEY_EVENT;
-                    ev->key_event.key = key;
-                    qe_handle_event(ev);
+                    break;
                 }
-                break;
+            } else if (meta) {
+                switch(keysym) {
+                case XK_BackSpace:
+                    key = KEY_META(KEY_BACKSPACE);
+                    goto got_key;
+                default:
+                    if (keysym >= ' ' && keysym <= '~') {
+                        key = KEY_META(' ') + keysym - ' ';
+                        goto got_key;
+                    }
+                    break;
+                }
+            } else {
+                switch(keysym) {
+                case XK_F1:
+                case XK_F2:
+                case XK_F3:
+                case XK_F4:
+                case XK_F5:
+                case XK_F6:
+                case XK_F7:
+                case XK_F8:
+                case XK_F9:
+                case XK_F10:
+                case XK_F11:
+                case XK_F12:
+                    key = KEY_F1 + keysym - XK_F1;
+                    goto got_key;
+                case XK_Up:
+                    key = KEY_UP;
+                    goto got_key;
+                case XK_Down:
+                    key = KEY_DOWN;
+                    goto got_key;
+                case XK_Right:
+                    key = KEY_RIGHT;
+                    goto got_key;
+                case XK_Left:
+                    key = KEY_LEFT;
+                    goto got_key;
+                case XK_BackSpace:
+                    key = KEY_BACKSPACE;
+                    goto got_key;
+                case XK_Insert:
+                    key = KEY_INSERT;
+                    goto got_key;
+                case XK_Delete:
+                    key = KEY_DELETE;
+                    goto got_key;
+                case XK_Home:
+                    key = KEY_HOME;
+                    goto got_key;
+                case XK_End:
+                    key = KEY_END;
+                    goto got_key;
+                case XK_Prior:
+                    key = KEY_PAGEUP;
+                    goto got_key;
+                case XK_Next:
+                    key = KEY_PAGEDOWN;
+                    goto got_key;
+                case XK_ISO_Left_Tab:
+                    key = KEY_SHIFT_TAB;
+                    goto got_key;
+                default:
+                    if (len > 0) {
+#ifdef X_HAVE_UTF8_STRING
+                        {
+                            const char *p = buf;
+                            buf[len] = '\0';
+                            key = utf8_decode(&p);
+                        }
+#else
+                        key = buf[0];
+#endif
+                    got_key:
+                        ev->key_event.type = QE_KEY_EVENT;
+                        ev->key_event.key = key;
+                        qe_handle_event(ev);
+                    }
+                    break;
+                }
             }
         }
     }
@@ -1649,6 +1679,7 @@ static QEDisplay x11_dpy = {
     x11_bmp_draw,
     x11_bmp_lock,
     x11_bmp_unlock,
+    x11_full_screen,
 };
 
 static CmdOptionDef cmd_options[] = {

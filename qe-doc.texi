@@ -82,6 +82,14 @@ set default font size
 
 @end table
 
+When invoked as
+@example
+usage: ffplay 
+@end example
+
+QEmacs goes to @code{dired} mode automatically so that you can browse your
+files easily (same as @kbd{C-x C-d} key).
+
 @chapter Common editing commands
 
 @section Concepts
@@ -197,6 +205,7 @@ C-x 0                   : delete-window
 C-x 1                   : delete-other-windows
 C-x 2                   : split-window-vertically
 C-x 3                   : split-window-horizontally
+C-x f                   : toggle-full-screen
 @end example
 
 @section International
@@ -680,27 +689,41 @@ mode. It is activated by @samp{M-x docbook-mode}.
 
 @section Image mode
 
-When compiling qemacs with FFmpeg support (@url{http://ffmpeg.org}), images can be viewed. The
-current implementation is only handle pnm images. 
+When compiling qemacs with FFmpeg support (@url{http://ffmpeg.org}),
+images can be viewed. The current implementation is only handle pnm
+images. @kbd{C-x C-d} can be used to have an interactive file viewer.
 
 Available commands:
 
-@table @code
+@table @kbd
 @item t 
 Rotate right image by 90 degrees.
+@item f
+Toggle full screen mode
 @end table
 
-@section Audio Video mode
+@section Audio/Video mode
 
-When compiling qemacs with FFmpeg support (@url{http://ffmpeg.org}) ,
+When compiling qemacs with FFmpeg support (@url{http://ffmpeg.org}),
 video and audio files can be viewed. The X11 Xvideo extensions is used
-if available for faster YUV rendering.
+if available for faster YUV rendering. @kbd{C-x C-d} can be used to
+have an interactive file viewer.
 
 Audio only files are also rendered. The waveform is displayed at the
 same time.
 
 No editing commands will be supported in that mode. Saving is
 desactivated.
+
+Available commands:
+
+@table @kbd
+@item SPC
+@item p
+Pause/Resume
+@item f
+Toggle full screen mode
+@end table
 
 @node fonts
 @chapter Fonts

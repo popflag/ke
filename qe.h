@@ -815,9 +815,13 @@ typedef struct QEmacsState {
        does it */
     int status_height;
     int mode_line_height;
+    int content_height; /* height excluding status line */
     int width, height;
     int border_width;
     int separator_width;
+    /* full screen state */
+    int hide_status; /* true if status should be hidden */
+    int is_full_screen;
     /* commands */
     void *last_cmd_func; /* last executed command function call */
     /* keyboard macros */
@@ -1098,6 +1102,7 @@ void text_mouse_goto(EditState *s, int x, int y);
 EditBuffer *new_yank_buffer(void);
 void basic_mode_line(EditState *s, char *buf, int buf_size, int c1);
 void text_mode_line(EditState *s, char *buf, int buf_size);
+void do_toggle_full_screen(EditState *s);
 
 /* hex.c */
 void hex_write_char(EditState *s, int key);

@@ -1,6 +1,6 @@
 <HTML>
 <HEAD>
-<!-- Created by texi2html 1.56k from qe-doc.texi on 29 January 2003 -->
+<!-- Created by texi2html 1.56k from qe-doc.texi on 1 February 2003 -->
 
 <TITLE>QEmacs Documentation</TITLE>
 </HEAD>
@@ -55,7 +55,7 @@
 </UL>
 <LI><A NAME="TOC35" HREF="qe-doc.html#SEC35">6.8 Graphical DocBook mode</A>
 <LI><A NAME="TOC36" HREF="qe-doc.html#SEC36">6.9 Image mode</A>
-<LI><A NAME="TOC37" HREF="qe-doc.html#SEC37">6.10 Audio Video mode</A>
+<LI><A NAME="TOC37" HREF="qe-doc.html#SEC37">6.10 Audio/Video mode</A>
 </UL>
 <LI><A NAME="TOC38" HREF="qe-doc.html#SEC38">7. Fonts</A>
 <UL>
@@ -174,6 +174,18 @@ set X11 display size
 set default font size
 
 </DL>
+
+<P>
+When invoked as
+
+<PRE>
+usage: ffplay 
+</PRE>
+
+<P>
+QEmacs goes to <CODE>dired</CODE> mode automatically so that you can browse your
+files easily (same as <KBD>C-x C-d</KBD> key).
+
 
 
 
@@ -327,6 +339,7 @@ C-x 0                   : delete-window
 C-x 1                   : delete-other-windows
 C-x 2                   : split-window-vertically
 C-x 3                   : split-window-horizontally
+C-x f                   : toggle-full-screen
 </PRE>
 
 
@@ -959,8 +972,9 @@ mode. It is activated by <SAMP>`M-x docbook-mode'</SAMP>.
 <H2><A NAME="SEC36" HREF="qe-doc.html#TOC36">6.9 Image mode</A></H2>
 
 <P>
-When compiling qemacs with FFmpeg support (<A HREF="http://ffmpeg.org">http://ffmpeg.org</A>), images can be viewed. The
-current implementation is only handle pnm images. 
+When compiling qemacs with FFmpeg support (<A HREF="http://ffmpeg.org">http://ffmpeg.org</A>),
+images can be viewed. The current implementation is only handle pnm
+images. <KBD>C-x C-d</KBD> can be used to have an interactive file viewer.
 
 
 <P>
@@ -969,19 +983,23 @@ Available commands:
 
 <DL COMPACT>
 
-<DT><CODE>t</CODE>
+<DT><KBD>t</KBD>
 <DD>
 Rotate right image by 90 degrees.
+<DT><KBD>f</KBD>
+<DD>
+Toggle full screen mode
 </DL>
 
 
 
-<H2><A NAME="SEC37" HREF="qe-doc.html#TOC37">6.10 Audio Video mode</A></H2>
+<H2><A NAME="SEC37" HREF="qe-doc.html#TOC37">6.10 Audio/Video mode</A></H2>
 
 <P>
-When compiling qemacs with FFmpeg support (<A HREF="http://ffmpeg.org">http://ffmpeg.org</A>) ,
+When compiling qemacs with FFmpeg support (<A HREF="http://ffmpeg.org">http://ffmpeg.org</A>),
 video and audio files can be viewed. The X11 Xvideo extensions is used
-if available for faster YUV rendering.
+if available for faster YUV rendering. <KBD>C-x C-d</KBD> can be used to
+have an interactive file viewer.
 
 
 <P>
@@ -993,6 +1011,22 @@ same time.
 No editing commands will be supported in that mode. Saving is
 desactivated.
 
+
+<P>
+Available commands:
+
+
+<DL COMPACT>
+
+<DT><KBD>SPC</KBD>
+<DD>
+<DT><KBD>p</KBD>
+<DD>
+Pause/Resume
+<DT><KBD>f</KBD>
+<DD>
+Toggle full screen mode
+</DL>
 
 
 
@@ -1165,7 +1199,7 @@ linked plugins.
 
 
 <P><HR><P>
-This document was generated on 29 January 2003 using
+This document was generated on 1 February 2003 using
 <A HREF="http://wwwinfo.cern.ch/dis/texi2html/">texi2html</A>&nbsp;1.56k.
 </BODY>
 </HTML>

@@ -102,6 +102,8 @@ CmdDef basic_commands[] = {
     CMD( KEY_NONE, KEY_NONE, "set-style\0s{Style: }[style]|style|s{CSS Property Name: }s{CSS Property Value: }", do_set_style)
     CMD( KEY_NONE, KEY_NONE, "set-display-size\0i{Width: }i{Height: }", do_set_display_size)
     CMD( KEY_NONE, KEY_NONE, "set-system-font\0ss", do_set_system_font)
+    CMD0( KEY_CTRLX('f'), KEY_NONE, "toggle-full-screen", do_toggle_full_screen)
+    CMD0( KEY_NONE, KEY_NONE, "toggle-mode-line", do_toggle_mode_line)
     
     /* non standard mappings */
     CMD0( KEY_CTRLXRET('l'), KEY_NONE, "toggle-line-numbers", do_line_numbers)

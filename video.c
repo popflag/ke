@@ -269,7 +269,7 @@ static void video_image_display(EditState *s)
         if (aspect_ratio <= 0.0)
             aspect_ratio = (float)is->video_st->codec.width / 
                 (float)is->video_st->codec.height;
-        /* XXX: we suppose the screen has a 1.0 aspect ratio */
+        /* XXX: we suppose the screen has a 1.0 pixel ratio */
         height = s->height;
         width = ((int)rint(height * aspect_ratio)) & -3;
         if (width > s->width) {
@@ -345,15 +345,40 @@ static void alloc_picture(void *opaque)
     VideoState *is = opaque;
     EditState *s = is->edit_state;
     VideoPicture *vp;
-    vp = &is->pictq[is->pictq_windex];
+    int is_yuv;
 
+    vp = &is->pictq[is->pictq_windex];
+    
     if (vp->bmp)
         bmp_free(s->screen, vp->bmp);
-    vp->bmp = bmp_alloc(s->screen, 
-                        is->video_st->codec.width,
-                        is->video_st->codec.height,
-                        s->screen->video_format, 
-                        QEBITMAP_FLAG_VIDEO);
+    /* XXX: use generic function */
+    switch(is->video_st->codec.pix_fmt) {
+    case PIX_FMT_YUV420P:
+    case PIX_FMT_YUV422P:
+    case PIX_FMT_YUV444P:
+    case PIX_FMT_YUV422:
+    case PIX_FMT_YUV410P:
+    case PIX_FMT_YUV411P:
+        is_yuv = 1;
+        break;
+    default:
+        is_yuv = 0;
+        break;
+    }
+
+    if (is_yuv) {
+        vp->bmp = bmp_alloc(s->screen, 
+                            is->video_st->codec.width,
+                            is->video_st->codec.height,
+                            s->screen->video_format, 
+                            QEBITMAP_FLAG_VIDEO);
+    } else {
+        vp->bmp = bmp_alloc(s->screen, 
+                            is->video_st->codec.width,
+                            is->video_st->codec.height,
+                            s->screen->bitmap_format, 
+                            0);
+    }
     vp->width = is->video_st->codec.width;
     vp->height = is->video_st->codec.height;
 
@@ -451,23 +476,33 @@ static void *video_thread(void *arg)
         }
         if (packet_queue_get(&is->videoq, pkt, 1) < 0)
             break;
+        
         ptr = pkt->data;
-        len = pkt->size;
-        while (len > 0) {
-            len1 = avcodec_decode_video(&is->video_st->codec, 
-                                        &frame, &got_picture, ptr, len);
-            if (len1 < 0)
-                break;
-            if (got_picture) {
-                for(i=0;i<4;i++) {
-                    pict.data[i] = frame.data[i];
-                    pict.linesize[i] = frame.linesize[i];
+        if (is->video_st->codec.codec_id == CODEC_ID_RAWVIDEO) {
+            avpicture_fill(&pict, ptr, 
+                           is->video_st->codec.pix_fmt,
+                           is->video_st->codec.width,
+                           is->video_st->codec.height);
+            if (output_picture(is, &pict) < 0)
+                goto the_end;
+        } else {
+            len = pkt->size;
+            while (len > 0) {
+                len1 = avcodec_decode_video(&is->video_st->codec, 
+                                            &frame, &got_picture, ptr, len);
+                if (len1 < 0)
+                    break;
+                if (got_picture) {
+                    for(i=0;i<4;i++) {
+                        pict.data[i] = frame.data[i];
+                        pict.linesize[i] = frame.linesize[i];
+                    }
+                    if (output_picture(is, &pict) < 0)
+                        goto the_end;
                 }
-                if (output_picture(is, &pict) < 0)
-                    goto the_end;
+                ptr += len1;
+                len -= len1;
             }
-            ptr += len1;
-            len -= len1;
         }
         av_free_packet(pkt);
     }
@@ -547,10 +582,10 @@ static void *decode_thread(void *arg)
     err = av_open_input_file(&ic, s->b->filename, NULL, 0, NULL);
     if (err < 0)
         return NULL;
+    is->ic = ic;
     err = av_find_stream_info(ic);
     if (err < 0)
         goto fail;
-    is->ic = ic;
 
     for(i = 0; i < ic->nb_streams; i++) {
         AVCodecContext *enc = &ic->streams[i]->codec;
@@ -825,7 +860,9 @@ int video_init(void)
 {
     eb_register_data_type(&video_data_type);
     qe_register_mode(&video_mode);
-    qe_register_cmd_table(video_commands, "video");
+    qe_register_cmd_table(video_commands, "av");
+    /* additionnal mode specific keys */
+    qe_register_binding('f', "toggle-full-screen", "av");
     return 0;
 }
 

@@ -1841,6 +1841,27 @@ void do_set_display_size(EditState *s, int w, int h)
     }
 }
 
+/* NOTE: toggle-full-screen also hide the modeline of the current
+   window and the status line */
+void do_toggle_full_screen(EditState *s)
+{
+    QEditScreen *screen = s->screen;
+    qe_state.is_full_screen = !qe_state.is_full_screen;
+    if (screen->dpy.dpy_full_screen)
+        screen->dpy.dpy_full_screen(screen, qe_state.is_full_screen);
+    if (qe_state.is_full_screen)
+        s->flags &= ~WF_MODELINE;
+    else
+        s->flags |= WF_MODELINE;
+    qe_state.hide_status = qe_state.is_full_screen;
+}
+
+void do_toggle_mode_line(EditState *s)
+{
+    s->flags ^= WF_MODELINE;
+    do_refresh(s);
+}
+
 void do_set_system_font(EditState *s, const char *qe_font_name, 
                         const char *system_fonts)
 {
@@ -3734,9 +3755,16 @@ void file_completion(StringArray *cs, const char *input)
     strcat(file, "*");
     ffs = find_file_open(path, file);
     while (find_file_next(ffs, filename, sizeof(filename)) == 0) {
+        struct stat sb;
         p = basename(filename);
         memcpy(file, input, input_path_len);
         strcpy(file + input_path_len, p);
+        /* stat the file to find out if it's a directory.
+         * In that case add a slash to speed up typing long paths
+         */
+        stat(file, &sb);
+        if(S_ISDIR(sb.st_mode))
+            strcat(file, "/");
         add_string(cs, file);
     }
 
@@ -4345,11 +4373,11 @@ static void do_load1(EditState *s, const char *filename1, int kill_buffer)
     b = eb_new("", BF_SAVELOG);
     set_filename(b, filename);
 
-    s->offset = 0;
-    s->wrap = WRAP_LINE;
-
     /* switch to the newly created buffer */
     switch_to_buffer(s, b);
+
+    s->offset = 0;
+    s->wrap = WRAP_LINE;
 
     /* first we try to read the first bytes of the buffer to find the
        buffer data type */
@@ -5109,8 +5137,8 @@ void do_refresh(EditState *s1)
 {
     QEmacsState *qs = &qe_state;
     EditState *e;
-    int new_status_height, new_mode_line_height;
-    int width, height, old_h, new_h;
+    int new_status_height, new_mode_line_height, content_height;
+    int width, height;
 
     /* recompute various dimensions */
     if (qs->screen->media & CSS_MEDIA_TTY) {
@@ -5126,36 +5154,38 @@ void do_refresh(EditState *s1)
                                         QE_STYLE_STATUS);
     new_mode_line_height = get_line_height(qe_state.screen, 
                                            QE_STYLE_MODE_LINE);
+    content_height = height;
+    if (!qs->hide_status) 
+        content_height -= new_status_height;
+
     /* see if resize is necessary */
     if (qs->width != width ||
         qs->height != height ||
         qs->status_height != new_status_height ||
-        qs->mode_line_height != new_mode_line_height) {
+        qs->mode_line_height != new_mode_line_height ||
+        qs->content_height != content_height) {
         
         /* do the resize */
-        old_h = qs->height - qs->status_height;
-        new_h = height - new_status_height;
-
         for(e = qs->first_window; e != NULL; e = e->next_window) {
             if (e->minibuf) {
                 /* first resize minibuffer if present */
                 e->x1 = 0;
-                e->y1 = height - new_status_height;
+                e->y1 = content_height;
                 e->x2 = width;
                 e->y2 = height;
             } else if (qs->height == 0) {
                 /* needed only to init the window size for the first time */
                 e->x1 = 0;
                 e->y1 = 0;
-                e->y2 = height - new_status_height;
+                e->y2 = content_height;
                 e->x2 = width;
             } else {
                 /* NOTE: to ensure that no rounding errors are made,
                    we resize the absolute coordinates */
                 e->x1 = (e->x1 * width) / qs->width;
                 e->x2 = (e->x2 * width) / qs->width;
-                e->y1 = (e->y1 * new_h) / old_h;
-                e->y2 = (e->y2 * new_h) / old_h;
+                e->y1 = (e->y1 * content_height) / qs->content_height;
+                e->y2 = (e->y2 * content_height) / qs->content_height;
             }
         }
         
@@ -5163,6 +5193,7 @@ void do_refresh(EditState *s1)
         qs->height = height;
         qs->status_height = new_status_height;
         qs->mode_line_height = new_mode_line_height;
+        qs->content_height = content_height;
     }
     /* compute client area */
     for(e = qs->first_window; e != NULL; e = e->next_window)
@@ -6074,7 +6105,7 @@ void qe_register_cmd_line_options(CmdOptionDef *table)
 static void show_help(void)
 {
     CmdOptionDef *p;
-    printf("QEmacs version " QE_VERSION ", Copyright (c) 2000, 2001, 2002 Fabrice Bellard\n");
+    printf("QEmacs version " QE_VERSION ", Copyright (c) 2000-2003 Fabrice Bellard\n");
 
     /* generate usage */
     printf("usage: qe");
@@ -6157,7 +6188,9 @@ void load_all_modules(void)
     while (!find_file_next(ffs, filename, sizeof(filename))) {
         h = dlopen(filename, RTLD_LAZY);
         if (!h) {
-            fprintf(stderr, "Could not open module '%s'\n", filename);
+			char *error = dlerror();
+            fprintf(stderr, "Could not open module '%s': %s\n",
+					filename, error);
             continue;
         }
         init_func = dlsym(h, "__qe_module_init");

@@ -111,6 +111,8 @@ typedef struct QEDisplay {
     void (*dpy_bmp_lock)(QEditScreen *s, QEBitmap *bitmap, QEPicture *pict,
                          int x1, int y1, int w1, int h1);
     void (*dpy_bmp_unlock)(QEditScreen *s, QEBitmap *b);
+    /* full screen support */
+    void (*dpy_full_screen)(QEditScreen *s, int full_screen);
     struct QEDisplay *next;
 } QEDisplay;
 

@@ -7,6 +7,8 @@ include config.mak
 #CONFIG_WIN32=y
 #CONFIG_PNG_OUTPUT=y
 #CONFIG_FFMPEG=y
+#CONFIG_HTML=y
+#CONFIG_DLL=y
 
 # currently fixes
 #
@@ -21,24 +23,7 @@ CONFIG_UNICODE_JOIN=y
 # Define CONFIG_ALL_KMAPS it to include generic key map handling
 #
 CONFIG_ALL_KMAPS=y
-#
-# Define it to include HTML/XML/CSS2 graphical display and editing
-#
-CONFIG_HTML=y
-#
-# Define it to include graphical docbook mode
-#
-CONFIG_DOCBOOK=y
-#
-# Define it to include dynamic loaded module support
-#
-#CONFIG_DLL=y
 
-ifdef CONFIG_WIN32
-HOST_CC=gcc
-else
-HOST_CC=$(CC)
-endif
 CFLAGS:=-Wall -g $(CFLAGS)
 ifdef TARGET_GPROF
 CFLAGS+= -p
@@ -53,10 +38,6 @@ DEFINES=-DHAVE_QE_CONFIG_H
 ########################################################
 # do not modify after this
 
-ifdef CONFIG_DOCBOOK
-CONFIG_HTML=y
-endif
-
 ifdef CONFIG_TINY
 CONFIG_X11=
 CONFIG_ALL_MODES=
@@ -64,6 +45,7 @@ CONFIG_UNICODE_JOIN=
 CONFIG_ALL_KMAPS=
 CONFIG_HTML=
 CONFIG_DOCBOOK=
+CONFIG_DLL=
 endif
 
 ifdef CONFIG_WIN32
@@ -77,10 +59,6 @@ ifdef CONFIG_PNG_OUTPUT
 HTMLTOPPM_LIBS+= -lpng
 endif
 
-QE_VERSION=0.3pre13
-
-DEFINES+=-DQE_VERSION=\"$(QE_VERSION)\"
-
 ifdef CONFIG_ALL_KMAPS
 DEFINES+= -DCONFIG_ALL_KMAPS
 endif
@@ -91,7 +69,6 @@ ifdef CONFIG_ALL_MODES
 DEFINES+= -DCONFIG_ALL_MODES
 endif
 ifdef CONFIG_DLL
-DEFINES+= -DCONFIG_DLL
 LIBS+=-ldl
 # export some qemacs symbols
 LDFLAGS+=-Wl,-E
@@ -112,7 +89,7 @@ OBJS+=charsetmore.o charset_table.o
 endif
 
 ifdef CONFIG_ALL_MODES
-OBJS+= unihex.o clang.o xml.o bufed.o
+OBJS+= unihex.o clang.o latex-mode.o xml.o bufed.o
 ifndef CONFIG_WIN32
 OBJS+= shell.o dired.o 
 endif
@@ -141,14 +118,13 @@ LIBS+= -L/usr/X11R6/lib -lXext -lX11
 endif
 
 ifdef CONFIG_HTML
-OBJS+=css.o cssparse.o xmlparse.o html.o html_style.o
+CFLAGS+=-I./libqhtml
+DEP_LIBS+=libqhtml/libqhtml.a 
+LIBS+=-L./libqhtml -lqhtml
+OBJS+=html.o docbook.o
 ifndef CONFIG_WIN32
 TARGETS+=html2png
 endif
-endif
-
-ifdef CONFIG_DOCBOOK
-OBJS+=docbook.o docbook_style.o
 endif
 
 ifdef CONFIG_UNICODE_JOIN
@@ -157,6 +133,7 @@ endif
 
 ifdef CONFIG_FFMPEG
 OBJS+= video.o image.o
+DEP_LIBS+=$(FFMPEG_LIBDIR)/libavcodec/libavcodec.a $(FFMPEG_LIBDIR)/libavformat/libavformat.a
 LIBS+=  -L$(FFMPEG_LIBDIR)/libavcodec -L$(FFMPEG_LIBDIR)/libavformat -lavformat -lavcodec -lz -lpthread
 DEFINES+= -I$(FFMPEG_SRCDIR)/libavcodec -I$(FFMPEG_SRCDIR)/libavformat
 TARGETS+=ffplay
@@ -165,9 +142,12 @@ endif
 # must be the last object
 OBJS+= qeend.o
 
-all: $(TARGETS)
+all: lib $(TARGETS)
 
-qe_g: $(OBJS)
+lib:
+	make -C libqhtml all
+
+qe_g: $(OBJS) $(DEP_LIBS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LIBS)
 
 qe$(EXE): qe_g
@@ -179,14 +159,6 @@ ffplay: qe$(EXE)
 	ln -sf $< $@
 
 qe.o: qe.c qe.h qfribidi.h
-
-html.o: html.c css.h qe.h
-
-css.o: css.c css.h qfribidi.h cssid.h
-
-cssparse.o: cssparse.c css.h cssid.h
-
-xmlparse.o: xmlparse.c css.h cssid.h
 
 charset.o: charset.c qe.h
 
@@ -200,19 +172,26 @@ cfb.o: cfb.c cfb.h fbfrender.h
 
 fbfrender.o: fbfrender.c fbfrender.h libfbf.h
 
-html2png.o: html2png.c css.h qe.h
+html2png.o: html2png.c qe.h
 
 %.o : %.c
 	$(CC) $(DEFINES) $(CFLAGS) -o $@ -c $<
 
 clean:
-	rm -f *.o *~ TAGS gmon.out core libqhtml/*.o libqhtml/*~ \
-           qe qe_g qe.exe qfribidi kmaptoqe ligtoqe csstoqe \
+	make -C libqhtml clean
+	rm -f *.o *~ TAGS gmon.out core \
+           qe qe_g qe.exe qfribidi kmaptoqe ligtoqe \
            html2png fbftoqe fbffonts.c
+
+distclean: clean
+	rm -f config.h config.mak
 
 install: qe qe.1 kmaps ligatures html2png
 	install -m 755 qe $(prefix)/bin/qemacs
 	ln -sf qemacs $(prefix)/bin/qe
+ifdef CONFIG_FFMPEG
+	ln -sf qemacs $(prefix)/bin/ffplay
+endif
 	mkdir -p $(prefix)/share/qe
 	install kmaps ligatures $(prefix)/share/qe
 	install qe.1 $(prefix)/man/man1
@@ -230,16 +209,14 @@ force:
 FILES=Changelog COPYING README TODO qe.1 config.eg \
 Makefile qe.tcc qemacs.spec \
 hex.c charset.c qe.c qe.h tty.c \
-css.c cssid.h cssparse.c xmlparse.c htmlent.h html.c \
-indic.c unicode_join.c css.h input.c qeconfig.h \
-qeend.c unihex.c arabic.c csstoqe.c kmaptoqe.c util.c \
-bufed.c html_style.c qestyles.h x11.c buffer.c ligtoqe.c \
-qfribidi.c clang.c xml.c dired.c list.c qfribidi.h html2png.c \
+html.c indic.c unicode_join.c input.c qeconfig.h \
+qeend.c unihex.c arabic.c kmaptoqe.c util.c \
+bufed.c qestyles.h x11.c buffer.c ligtoqe.c \
+qfribidi.c clang.c latex-mode.c xml.c dired.c list.c qfribidi.h html2png.c \
 charsetmore.c charset_table.c cptoqe.c \
 libfbf.c fbfrender.c cfb.c fbftoqe.c libfbf.h fbfrender.h cfb.h \
 display.c display.h mpeg.c shell.c \
-docbook.c docbook.css docbook_style.c \
-unifont.lig kmaps html.css xterm-146-dw-patch \
+docbook.c unifont.lig kmaps xterm-146-dw-patch \
 ligatures qe-doc.texi qe-doc.html \
 tests/HELLO.txt tests/TestPage.txt tests/test-hebrew \
 tests/test-capital-rtl tests/test-capital-rtl.ref \
@@ -248,6 +225,12 @@ plugin-example/Makefile  plugin-example/my_plugin.c \
 image.c video.c win32.c configure VERSION \
 cutils.c cutils.h unix.c
 
+# qhtml library
+FILES+=libqhtml/Makefile libqhtml/css.c libqhtml/cssid.h \
+libqhtml/cssparse.c libqhtml/xmlparse.c libqhtml/htmlent.h \
+libqhtml/css.h libqhtml/csstoqe.c \
+libqhtml/docbook.css libqhtml/html.css 
+
 # fonts
 FILES+=fonts/fixed10.fbf  fonts/fixed12.fbf  fonts/fixed13.fbf  fonts/fixed14.fbf \
 fonts/helv10.fbf   fonts/helv12.fbf   fonts/helv14.fbf   fonts/helv18.fbf \
@@ -255,7 +238,7 @@ fonts/helv24.fbf   fonts/helv8.fbf    fonts/times10.fbf  fonts/times12.fbf \
 fonts/times14.fbf  fonts/times18.fbf  fonts/times24.fbf  fonts/times8.fbf \
 fonts/unifont.fbf
 
-FILE=qemacs-$(QE_VERSION)
+FILE=qemacs-$(VERSION)
 
 tar:
 	rm -rf /tmp/$(FILE)
@@ -269,18 +252,6 @@ tar:
 #
 qfribidi: qfribidi.c
 	$(HOST_CC) $(CFLAGS) -DTEST -o $@ $<
-
-#
-# build default style sheet file
-#
-csstoqe: csstoqe.c
-	$(HOST_CC) $(CFLAGS) -o $@ $<
-
-html_style.c: html.css csstoqe
-	./csstoqe html_style < $< > $@
-
-docbook_style.c: docbook.css csstoqe
-	./csstoqe docbook_style < $< > $@
 
 #
 # build ligature table
@@ -309,7 +280,7 @@ KMAPS_DIR=$(prefix)/share/yudit/data
 KMAPS:=$(addprefix $(KMAPS_DIR)/, $(KMAPS))
 
 kmaptoqe: kmaptoqe.c
-	$(CC) $(CFLAGS) -o $@ $<
+	$(HOST_CC) $(CFLAGS) -o $@ $<
 
 ifdef BUILD_ALL
 kmaps: kmaptoqe $(KMAPS)
@@ -328,7 +299,7 @@ CP=8859_2.cp  cp1125.cp  cp737.cp  koi8_r.cp \
 CP:=$(addprefix cp/,$(CP))
 
 cptoqe: cptoqe.c
-	$(CC) $(CFLAGS) -o $@ $<
+	$(HOST_CC) $(CFLAGS) -o $@ $<
 
 ifdef BUILD_ALL
 charset_table.c: cptoqe $(CP)
@@ -353,13 +324,14 @@ fbffonts.c: fbftoqe $(FONTS)
 #
 # html2png tool (XML/HTML/CSS2 renderer test tool)
 #
-OBJS=css.o cssparse.o xmlparse.o html_style.o util.o cutils.o \
+OBJS=util.o cutils.o \
      arabic.o indic.o qfribidi.o \
      display.o unicode_join.o charset.o charsetmore.o charset_table.o \
      libfbf.o fbfrender.o cfb.o fbffonts.o
 
-html2png: html2png.o $(OBJS)
-	$(HOST_CC) $(LDFLAGS) -o $@ $^ $(HTMLTOPPM_LIBS)
+html2png: html2png.o $(OBJS) libqhtml/libqhtml.a
+	$(HOST_CC) $(LDFLAGS) -o $@ html2png.o $(OBJS) \
+                   -L./libqhtml -lqhtml $(HTMLTOPPM_LIBS)
 
 # autotest target
 test:
