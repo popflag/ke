@@ -1898,7 +1898,8 @@ static int css_layout_block(LayoutState *s, LayoutOutput *block_layout,
         case CSS_DISPLAY_BLOCK:
             if (props->width == CSS_AUTO) {
                 box->width = block_box->width - 
-                    (props->padding.x1 + props->padding.x2 + 
+                    (props->margin.x1 + props->margin.x2 +
+                     props->padding.x1 + props->padding.x2 +
                      props->border.x1 + props->border.x2);
             } else {
                 box->width = props->width;

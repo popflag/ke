@@ -5,7 +5,7 @@
 
     /* the following styles can be incomplete */
     STYLE_DEF(QE_STYLE_MODE_LINE, "mode-line",
-              QERGB(0x00, 0x00, 0x00), QERGB(0xff, 0xff, 0xff),
+              QERGB(0x00, 0x00, 0x00), QERGB(0xe0, 0xe0, 0xe0),
               0, 0)
     STYLE_DEF(QE_STYLE_MINIBUF, "minibuf",
               QERGB(0xff, 0xff, 0x00), QERGB(0x00, 0x00, 0x00),
@@ -15,6 +15,9 @@
               0, 0)
 
     /* coloring styles */
+    STYLE_DEF(QE_STYLE_SELECTION, "selection",
+              QERGB(0xff, 0xff, 0xff), QERGB(0x00, 0x00, 0xff),
+              0, 0)
     STYLE_DEF(QE_STYLE_COMMENT, "comment",
               QERGB(0xf8, 0x44, 0x00), QERGB(0x00, 0x00, 0x00),
               0, 0)

@@ -36,7 +36,7 @@ prefix=/usr/local
 ########################################################
 # do not modify after this
 
-QE_VERSION=0.3pre6
+QE_VERSION=0.3pre7
 
 DEFINES+=-DQE_VERSION=\"$(QE_VERSION)\"
 
@@ -54,7 +54,7 @@ OBJS=qe.o charset.o buffer.o \
      input.o unicode_join.o display.o tty.o util.o hex.o 
 
 ifdef CONFIG_ALL_MODES
-OBJS+= unihex.o c_mode.o mpeg.o shell.o
+OBJS+= unihex.o c_mode.o mpeg.o shell.o dired.o
 endif
 
 ifdef CONFIG_X11

@@ -53,6 +53,8 @@ C-x C-w  : Save as
 C-x i    : Insert file
 C-x k    : Kill buffer
 C-x b    : Switch buffer
+C-x C-d  : dired mode for easy file selection
+C-x C-q  : toggle read-only
 
 Window specific:
 

@@ -1,3 +1,11 @@
+version 0.3pre7:
+
+- enabled multiple simultaneous shell (use M-x shell several times)
+- added X11 mouse handling
+- added X11 selection handling
+- added buffer flags (readonly, system, savelog)
+- added prototype dired mode (C-x C-d)
+
 version 0.3pre6:
 
 - small fixes in shell mode.

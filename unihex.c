@@ -174,6 +174,7 @@ ModeDef unihex_mode = {
     move_bol: unihex_move_bol,
     move_eol: unihex_move_eol,
     write_char: hex_write_char,
+    mouse_goto: text_mouse_goto,
 };
 
 

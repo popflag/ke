@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#include <unistd.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <dirent.h>
@@ -101,6 +102,98 @@ void find_file_close(FindFileState *s)
         closedir(s->dir);
 }
 
+/* suppress redundant ".", ".." and "/" from paths */
+/* XXX: make it better */
+void canonize_path(char *buf, int buf_size, const char *path)
+{
+    const char *p;
+    char *q, *q1;
+    int c, abs_path;
+    char file[1024];
+
+    p = path;
+    abs_path = (*p == '/');
+    buf[0] = '\0';
+    for(;;) {
+        /* extract file */
+        q = file;
+        for(;;) {
+            c = *p;
+            if (c == '\0')
+                break;
+            p++;
+            if (c == '/')
+                break;
+            if ((q - file) < sizeof(file) - 1)
+                *q++ = c;
+        }
+        *q = '\0';
+
+        if (file[0] == '\0') {
+            /* nothing to do */
+        } else if (file[0] == '.' && file[1] == '\0') {
+            /* nothing to do */
+        } else if (file[0] == '.' && file[1] == '.' && file[2] == '\0') {
+            /* go up one dir */
+            if (buf[0] == '\0') {
+                if (!abs_path)
+                    goto copy;
+            } else {
+                /* go to previous directory, if possible */
+                q1 = strrchr(buf, '/');
+                /* if already going up, cannot do more */
+                if (!q1 || (q1[1] == '.' && q1[2] == '.' && q1[3] == '\0'))
+                    goto copy;
+                else
+                    *q1 = '\0';
+            }
+        } else {
+        copy:
+            /* add separator if needed */
+            if (buf[0] != '\0' || (buf[0] == '\0' && abs_path))
+                pstrcat(buf, buf_size, "/");
+            pstrcat(buf, buf_size, file);
+        }
+        if (c == '\0')
+            break;
+    }
+
+    /* add at least '.' or '/' */
+    if (buf[0] == '\0') {
+        if (abs_path)
+            pstrcat(buf, buf_size, "/");
+        else
+            pstrcat(buf, buf_size, ".");
+    }
+}
+
+/* canonize the path and make it absolute */
+void canonize_absolute_path(char *buf, int buf_size, const char *path1)
+{
+    char path[1024];
+
+    if (path1[0] != '/') {
+        getcwd(path, sizeof(path));
+        pstrcat(path, sizeof(path), "/");
+        pstrcat(path, sizeof(path), path1);
+    } else {
+        pstrcpy(path, sizeof(path), path1);
+    }
+    canonize_path(buf, buf_size, path);
+}
+
+/* last filename in a path */
+const char *basename(const char *filename)
+{
+    const char *p;
+    p = strrchr(filename, '/');
+    if (!p) {
+        return filename;
+    } else {
+        p++;
+        return p;
+    }
+}
 
 /* find a resource file */
 int find_resource_file(char *path, int path_size, const char *pattern)
@@ -118,17 +211,34 @@ int find_resource_file(char *path, int path_size, const char *pattern)
     return ret;
 }
 
-void pstrcpy(char *dest, int dest_size, const char *src)
+/* copy a string and truncate it. */
+char *pstrcpy(char *buf, int buf_size, const char *s)
 {
-    char *end;
+    char *q, *q_end;
+    int c;
 
-    if (dest_size <= 0)
-        return;
-    end = dest + dest_size - 1;
-    while (*src != '\0' && dest < end) {
-        *dest++ = *src++;
+    if (buf_size > 0) {
+        q = buf;
+        q_end = buf + buf_size - 1;
+        while (q < q_end) {
+            c = *s++;
+            if (c == '\0')
+                break;
+            *q++ = c;
+        }
+        *q = '\0';
     }
-    *dest = '\0';
+    return buf;
+}
+
+/* strcat and truncate. */
+char *pstrcat(char *buf, int buf_size, const char *s)
+{
+    int len;
+    len = strlen(buf);
+    if (len < buf_size) 
+        pstrcpy(buf + len, buf_size - len, s);
+    return buf;
 }
 
 void skip_spaces(const char **pp)
@@ -449,3 +559,57 @@ int stat (__const char *__path,
 }
 #endif
 
+#if 0
+int get_clock_ms(void)
+{
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return tv.tv_sec * 1000 + (tv.tv_usec / 1000);
+}
+#endif
+
+/* set one string. */
+StringItem *set_string(StringArray *cs, int index, const char *str)
+{
+    StringItem *v;
+    if (index >= cs->nb_items)
+        return NULL;
+
+    v = malloc(sizeof(StringItem) + strlen(str));
+    if (!v)
+        return NULL;
+    v->selected = 0;
+    strcpy(v->str, str);
+    if (cs->items[index])
+        free(cs->items[index]);
+    cs->items[index] = v;
+    return v;
+}
+
+/* make a generic array alloc */
+StringItem *add_string(StringArray *cs, const char *str)
+{
+    StringItem **tmp;
+    int n;
+
+    if (cs->nb_items >= cs->nb_allocated) {
+        n = cs->nb_allocated + 32;
+        tmp = realloc(cs->items, n * sizeof(StringItem *));
+        if (!tmp)
+            return NULL;
+        cs->items = tmp;
+        cs->nb_allocated = n;
+    }
+    cs->items[cs->nb_items++] = NULL;
+    return set_string(cs, cs->nb_items - 1, str);
+}
+
+void free_strings(StringArray *cs)
+{
+    int i;
+
+    for(i=0;i<cs->nb_items;i++)
+        free(cs->items[i]);
+    free(cs->items);
+    memset(cs, 0, sizeof(StringArray));
+}

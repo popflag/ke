@@ -64,7 +64,6 @@ static void term_exit(void);
 
 static struct TTYState tty_state;
 static QEditScreen *tty_screen;
-static int do_refresh = 0;
 
 static int term_probe(void)
 {
@@ -165,7 +164,6 @@ static void tty_resize(int sig)
     s->clip_y1 = 0;
     s->clip_x2 = s->width;
     s->clip_y2 = s->height;
-    do_refresh = 1;
 }
 
 static void term_cursor_at(QEditScreen *s, int x1, int y1, int w, int h)
@@ -261,7 +259,8 @@ static int term_get_key(QEditScreen *s, QEPollData *pd, QEEvent *ev)
         }
     }
  the_end:
-    ev->key = ch;
+    ev->key_event.type = QE_KEY_EVENT;
+    ev->key_event.key = ch;
     return 1;
 }
 
@@ -479,6 +478,8 @@ static QEDisplay tty_dpy = {
     term_glyph_width,
     term_draw_text,
     term_set_clip,
+    NULL, /* no selection handling */
+    NULL, /* no selection handling */
 };
 
 static int tty_init(void)

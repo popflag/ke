@@ -26,9 +26,13 @@ typedef struct FindFileState FindFileState;
 FindFileState *find_file_open(const char *path, const char *pattern);
 int find_file_next(FindFileState *s, char *filename, int filename_size_max);
 void find_file_close(FindFileState *s);
+void canonize_path(char *buf, int buf_size, const char *path);
+void canonize_absolute_path(char *buf, int buf_size, const char *path1);
+const char *basename(const char *filename);
 
 int find_resource_file(char *path, int path_size, const char *pattern);
-void pstrcpy(char *dest, int dest_size, const char *src);
+char *pstrcpy(char *buf, int buf_size, const char *s);
+char *pstrcat(char *buf, int buf_size, const char *s);
 void skip_spaces(const char **pp);
 int strstart(const char *str, const char *val, const char **ptr);
 void get_str(const char **pp, char *buf, int buf_size, const char *stop);
@@ -66,12 +70,25 @@ static inline int css_is_space(int ch)
 
 int css_get_enum(const char *str, const char *enum_str);
 
-struct Coroutine;
-typedef struct Coroutine Coroutine;
+int get_clock_ms(void);
 
-int coroutine_call(Coroutine **cr_ptr, int stack_size,
-                   int (*func)(void *arg), void *arg);
-int coroutine_resume(Coroutine *cr);
+/* string arrays */
+
+typedef struct StringItem {
+    char selected; /* true if selected */
+    void *opaque; /* opaque data that the user can use */
+    char str[1];
+} StringItem;
+
+typedef struct StringArray {
+    int nb_allocated;
+    int nb_items;
+    StringItem **items;
+} StringArray;
+
+StringItem *set_string(StringArray *cs, int index, const char *str);
+StringItem *add_string(StringArray *cs, const char *str);
+void free_strings(StringArray *cs);
 
 /* command line option */
 #define CMD_OPT_ARG      0x0001 /* argument */
@@ -110,6 +127,8 @@ void charset_init(void);
 int unicode_to_charset(char *buf, unsigned int c, int charset);
 unsigned int charset_to_unicode(const char *buf1, int charset);
 void umemmove(unsigned int *dest, unsigned int *src, int len);
+int utf8_to_unicode(unsigned int *dest, int dest_length, 
+                    const char *str);
 
 extern unsigned char utf8_length[256];
 
@@ -148,8 +167,49 @@ typedef struct QEPollData {
     int fd_max;
 } QEPollData;
 
-typedef struct QEEvent {
+enum QEEventType {
+    QE_KEY_EVENT,
+    QE_EXPOSE_EVENT, /* full redraw */
+    QE_UPDATE_EVENT, /* update content */
+    QE_BUTTON_PRESS_EVENT, /* mouse button press event */
+    QE_BUTTON_RELEASE_EVENT, /* mouse button release event */
+    QE_MOTION_EVENT, /* mouse motion event */
+    QE_SELECTION_CLEAR_EVENT, /* request selection clear (X11 type selection) */
+};
+
+typedef struct QEKeyEvent {
+    enum QEEventType type;
     int key;
+} QEKeyEvent;
+
+typedef struct QEExposeEvent {
+    enum QEEventType type;
+    /* currently, no more info */
+} QEExposeEvent;
+
+#define QE_BUTTON_LEFT   0x0001
+#define QE_BUTTON_MIDDLE 0x0002
+#define QE_BUTTON_RIGHT  0x0004
+
+typedef struct QEButtonEvent {
+    enum QEEventType type;
+    int x;
+    int y;
+    int button;
+} QEButtonEvent;
+
+typedef struct QEMotionEvent {
+    enum QEEventType type;
+    int x;
+    int y;
+} QEMotionEvent;
+
+typedef union QEEvent {
+    enum QEEventType type;
+    QEKeyEvent key_event;
+    QEExposeEvent expose_event;
+    QEButtonEvent button_event;
+    QEMotionEvent motion_event;
 } QEEvent;
 
 #define QE_POLLIN  0x0001
@@ -210,6 +270,12 @@ typedef struct EditBufferCallbackList {
     struct EditBufferCallbackList *next;
 } EditBufferCallbackList;
 
+/* buffer flags */
+#define BF_SAVELOG   0x0001  /* activate buffer logging */
+#define BF_SYSTEM    0x0002  /* buffer system, cannot be seen by the user */
+#define BF_READONLY  0x0004  /* read only buffer */
+#define BF_PREVIEW   0x0008  /* used in dired mode to mark previewed files */
+
 typedef struct EditBuffer {
     Page *page_table;
     int nb_pages;
@@ -222,6 +288,8 @@ typedef struct EditBuffer {
     int file_handle; /* if the file is kept open because it is mapped,
                         its handle is there */
     enum Charset charset;
+    int flags;
+
     /* undo system */
     int save_log;    /* if true, each buffer operation is loged */
     int log_new_index, log_current;
@@ -263,7 +331,7 @@ void eb_insert_buffer(EditBuffer *dest, int dest_offset,
 void eb_insert(EditBuffer *b, int offset, u8 *buf, int size);
 void eb_delete(EditBuffer *b, int offset, int size);
 void log_reset(EditBuffer *b);
-EditBuffer *eb_new(const char *name);
+EditBuffer *eb_new(const char *name, int flags);
 void eb_free(EditBuffer *b);
 EditBuffer *eb_find(const char *name);
 EditBuffer *eb_find_file(const char *filename);
@@ -280,6 +348,7 @@ int eb_get_line(EditBuffer *b, unsigned int *buf, int buf_size,
 int load_buffer(EditBuffer *b, const char *filename, int offset);
 int mmap_buffer(EditBuffer *b, const char *filename);
 int save_buffer(EditBuffer *b, const char *filename);
+void set_buffer_name(EditBuffer *b, const char *name1);
 void set_filename(EditBuffer *b, const char *filename);
 int eb_add_callback(EditBuffer *b, EditBufferCallback cb,
                     void *opaque);
@@ -336,6 +405,8 @@ int eb_get_str(EditBuffer *b, char *buf, int buf_size);
 #define KEY_CTRL_DOWN  KEY_ESC1('b')
 #define KEY_CTRL_RIGHT KEY_ESC1('c')
 #define KEY_CTRL_LEFT  KEY_ESC1('d')
+#define KEY_CTRL_HOME  0xe402
+#define KEY_CTRL_END   0xe403
 #define KEY_F1    KEY_ESC1(11)
 #define KEY_BACKSPACE 127
 #define KEY_INSERT     KEY_ESC1(2)
@@ -348,7 +419,6 @@ int eb_get_str(EditBuffer *b, char *buf, int buf_size);
 #define KEY_RET        0x000d
 #define KEY_ESC        0x001b
 #define KEY_NONE       0xffff
-#define KEY_PAINT      0xe400 /* special key to redisplay all windows */
 #define KEY_DEFAULT    0xe401 /* to handle all non special keys */
 #define KEY_SPECIAL(c) (((c) >= 0xe000 && (c) < 0xf000) || ((c) >= 0 && (c) < 32))
 
@@ -409,6 +479,8 @@ typedef struct QEDisplay {
                           QEColor color);
     void (*dpy_set_clip)(QEditScreen *s,
                          int x, int y, int w, int h);
+    void (*dpy_selection_activate)(QEditScreen *s);
+    void (*dpy_selection_request)(QEditScreen *s);
     struct QEDisplay *next;
 } QEDisplay;
 
@@ -481,6 +553,9 @@ int qe_register_display(QEDisplay *dpy);
 QEDisplay *probe_display(void);
 QEFont *select_font(QEditScreen *s, int style, int size);
 
+void selection_activate(QEditScreen *s);
+void selection_request(QEditScreen *s);
+
 /* qe.c */
 
 /* colorize a line : this function modifies buf to set the char
@@ -507,14 +582,9 @@ enum WrapType {
 #define DIR_LTR 0
 #define DIR_RTL 1
 
-#define WF_POPUP    0x0001 /* popup window */
-#define WF_MODELINE 0x0002 /* mode line must be displayed */
-/* borders */
-#define WF_LBORDER  0x0004
-#define WF_RBORDER  0x0008
-#define WF_TBORDER  0x0010
-#define WF_BBORDER  0x0020
-#define WF_BORDERS  (WF_RBORDER | WF_LBORDER | WF_TBORDER | WF_BBORDER)
+#define WF_POPUP      0x0001 /* popup window (with borders) */
+#define WF_MODELINE   0x0002 /* mode line must be displayed */
+#define WF_RSEPARATOR 0x0004 /* right window separator */
 
 typedef struct EditState {
     int offset;     /* offset of the cursor */
@@ -598,6 +668,7 @@ typedef struct ModeProbeData {
     unsigned char *filename;
     unsigned char *buf;
     int buf_size;
+    int mode;     /* unix mode */
 } ModeProbeData;
 
 /* private data saved by a mode so that it can be restored when the
@@ -636,6 +707,9 @@ typedef struct ModeDef {
     void (*scroll_up_down)(EditState *, int);
     void (*scroll_line_up_down)(EditState *, int);
     void (*write_char)(EditState *, int);
+    void (*mouse_goto)(EditState *, int x, int y);
+    int mode_flags;
+#define MODEF_NOCMD 0x0001 /* do not register xxx-mode command automatically */
     struct ModeDef *next;
 } ModeDef;
 
@@ -681,6 +755,7 @@ typedef struct QEmacsState {
     int mode_line_height;
     int width, height;
     int border_width;
+    int separator_width;
     /* commands */
     void *last_cmd_func; /* last executed command function call */
     int abort;
@@ -690,6 +765,7 @@ typedef struct QEmacsState {
     int nb_macro_keys;
     int macro_keys_size;
     int macro_key_index; /* -1 means no macro is being executed */
+    int colorize_selection;
     /* yank buffers */
     EditBuffer *yank_buffers[NB_YANK_BUFFERS];
     int yank_current;
@@ -890,19 +966,12 @@ static inline int align(int a, int n)
 
 extern ModeDef minibuffer_mode;
 
-typedef struct StringArray {
-    int nb_allocated;
-    int count;
-    char **outputs;
-} StringArray;
-
 typedef void (*CompletionFunc)(StringArray *cs, const char *input);
 
 void put_status(EditState *s, const char *fmt, ...);
 int edit_line(char *buf, int buf_size, const char *input, 
               const char *prompt, StringArray *hist, 
               CompletionFunc completion_func);
-void add_string(StringArray *cs, const char *str);
 
 void command_completion(StringArray *cs, const char *input);
 void file_completion(StringArray *cs, const char *input);
@@ -910,6 +979,13 @@ void buffer_completion(StringArray *cs, const char *input);
 
 extern int fast_test_event_poll_flag;
 int qe_idle_poll(void);
+
+/* window handling */
+void edit_close(EditState *s);
+EditState *edit_new(EditBuffer *b,
+                    int x1, int y1, int width, int height, int flags);
+void do_refresh(EditState *s);
+void do_delete_window(EditState *s, int force);
 
 /* text mode */
 extern ModeDef text_mode;
@@ -942,6 +1018,8 @@ void do_goto_line(EditState *s, int line);
 void switch_to_buffer(EditState *s, EditBuffer *b);
 void do_up_down(EditState *s, int dir);
 void display_mode_line(EditState *s);
+void text_mouse_goto(EditState *s, int x, int y);
+EditBuffer *new_yank_buffer(void);
 
 /* hex.c */
 void hex_write_char(EditState *s, int key);

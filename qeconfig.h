@@ -20,8 +20,8 @@ CmdDef basic_commands[] = {
     CMD0( KEY_CTRL('@'), KEY_NONE, "set-mark-command", do_set_mark )
     CMD1( KEY_CTRL('w'), KEY_NONE, "kill-region", do_kill_region, 1 )
     CMD1( KEY_META('w'), KEY_NONE, "copy-region", do_kill_region, 0 )
-    CMD0( KEY_META('<'), KEY_NONE, "beginning-of-buffer", do_bof )
-    CMD0( KEY_META('>'), KEY_NONE, "end-of-buffer", do_eof )
+    CMD0( KEY_META('<'), KEY_CTRL_HOME, "beginning-of-buffer", do_bof )
+    CMD0( KEY_META('>'), KEY_CTRL_END, "end-of-buffer", do_eof )
     CMDi( KEY_META('x'), KEY_NONE, "execute-extended-command", do_execute_command )
     CMD0( KEY_CTRL('u'), KEY_NONE, "universal-argument", do_universal_argument )
     CMD0( KEY_CTRL('y'), KEY_NONE, "yank", do_yank)
@@ -48,6 +48,8 @@ CmdDef basic_commands[] = {
     CMDi( KEY_META('g'), KEY_NONE, "goto-line", do_goto_line)
     CMDi( KEY_NONE, KEY_NONE, "goto-char", do_goto_char)
     CMDss( KEY_NONE, KEY_NONE, "global-set-key", do_global_set_key)
+    CMD0( KEY_CTRLX(KEY_CTRL('q')), KEY_NONE, "vc-toggle-read-only", 
+          do_toggle_read_only)
 
     /* keyboard macros */
     CMD0( KEY_CTRLX('('), KEY_NONE, "start-kbd-macro", do_start_macro)

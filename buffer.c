@@ -127,7 +127,7 @@ int eb_read(EditBuffer *b, int offset, u8 *buf, int size)
 void eb_write(EditBuffer *b, int offset, u8 *buf, int size)
 {
     int len, left;
-
+    
     len = eb_rw(b, offset, buf, size, 1);
     left = size - len;
     if (left > 0) {
@@ -414,7 +414,25 @@ void log_reset(EditBuffer *b)
     b->modified = 0;
 }
 
-EditBuffer *eb_new(const char *name)
+/* rename a buffer and add characters so that the name is unique */
+void set_buffer_name(EditBuffer *b, const char *name1)
+{
+    char name[sizeof(b->name)];
+    int n, pos;
+
+    pstrcpy(name, sizeof(b->name) - 10, name1);
+    /* set the buffer name to NULL since it will be changed */
+    b->name[0] = '\0';
+    pos = strlen(name);
+    n = 2;
+    while (eb_find(name) != NULL) {
+        sprintf(name + pos, "<%d>", n);
+        n++;
+    }
+    pstrcpy(b->name, sizeof(b->name), name);
+}
+
+EditBuffer *eb_new(const char *name, int flags)
 {
     QEmacsState *qs = &qe_state;
     EditBuffer *b;
@@ -423,8 +441,12 @@ EditBuffer *eb_new(const char *name)
     if (!b)
         return NULL;
     memset(b, 0, sizeof(EditBuffer));
-    strcpy(b->name, name);
-    b->save_log = 1;
+
+    pstrcpy(b->name, sizeof(b->name), name);
+    b->flags = flags;
+
+    /* XXX: suppress save_log and always use flag ? */
+    b->save_log = ((flags & BF_SAVELOG) != 0);
 
     /* add buffer in global buffer list */
     b->next = qs->first_buffer;
@@ -586,10 +608,9 @@ static void eb_addlog(EditBuffer *b, enum LogOperation op,
     if (!b->log_buffer) {
         char buf[256];
         snprintf(buf, sizeof(buf), "*log <%s>*", b->name);
-        b->log_buffer = eb_new(buf);
+        b->log_buffer = eb_new(buf, BF_SYSTEM);
         if (!b->log_buffer)
             return;
-        b->log_buffer->save_log = 0; /* do not save log to avoid recurse */
     }
     /* XXX: better test to limit size */
     if (b->nb_logs >= (NB_LOGS_MAX-1)) {
@@ -1106,22 +1127,10 @@ int save_buffer(EditBuffer *b, const char *filename)
 void set_filename(EditBuffer *b, const char *filename)
 {
     const char *p;
-    int pos, n;
-    char name[1024];
 
     pstrcpy(b->filename, sizeof(b->filename), filename);
-    if ((p=strrchr(filename, '/')) != NULL)
-        p++;
-    else
-        p = filename;
-    pstrcpy(name, sizeof(name) - 20, p);
-    pos = strlen(name);
-    n = 2;
-    while (eb_find(name) != NULL) {
-        sprintf(name + pos, "<%d>", n);
-        n++;
-    }
-    pstrcpy(b->name, sizeof(b->name), name);
+    p = basename(filename);
+    set_buffer_name(b, p);
 }
 
 void eb_printf(EditBuffer *b, const char *fmt, ...)

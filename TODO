@@ -1,12 +1,12 @@
 General TODO:
 ------------
-- add mouse support
-- add copy/past X11 buffer support
+- finish dired mode (mouse, recursive, nicer display, misc file commands)
+- better completion mode (selection)
 - change fonts from config file 
+- rethink mode specific commands -> add inheritance for all commands
+- shorter command types handling (suppress ESxxx and use one type per arg)
 - improve speed of text renderer / improve truncate mode (merge some
   good parts with CSS renderer ?)
-- shorter command types handling (suppress ESxxx and use one type per arg)
-- read only mode and 'qless' alias name.
 
 C TODO:
 ------
@@ -18,6 +18,10 @@ C TODO:
 
 HTML TODO:
 ---------
+
+- add selection display (with CSS style) as in text mode.
+
+- add <BR> support with CSS property 'content:'
 
 - add more HTML -> CSS rules
 

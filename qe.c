@@ -1,6 +1,6 @@
 /*
  * QEmacs, tiny but powerful multimode editor
- * Copyright (c) 2000, 2001 Fabrice Bellard.
+ * Copyright (c) 2000, 2001, 2002 Fabrice Bellard.
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -44,6 +44,7 @@ void do_end_macro(EditState *s);
 ModeSavedData *generic_mode_save_data(EditState *s);
 void generic_text_display(EditState *s);
 static void display1(DisplayState *s);
+static void save_selection(void);
 
 QEmacsState qe_state;
 static ModeDef *first_mode = NULL;
@@ -75,23 +76,25 @@ void qe_register_mode(ModeDef *m)
         m->mode_save_data = generic_mode_save_data;
 
     /* add a new command to switch to that mode */
-    table = malloc(sizeof(CmdDef) * 2);
-    memset(table, 0, sizeof(CmdDef) * 2);
-    table->key = KEY_NONE;
-    table->alt_key = KEY_NONE;
-    /* lower case convert for C mode */
-    q = buf;
-    r = m->name;
-    while (*r) {
-        *q++ = tolower(*r++);
+    if (!(m->mode_flags & MODEF_NOCMD)) {
+        table = malloc(sizeof(CmdDef) * 2);
+        memset(table, 0, sizeof(CmdDef) * 2);
+        table->key = KEY_NONE;
+        table->alt_key = KEY_NONE;
+        /* lower case convert for C mode */
+        q = buf;
+        r = m->name;
+        while (*r) {
+            *q++ = tolower(*r++);
+        }
+        *q = '\0';
+        strcat(buf, "-mode");
+        table->name = strdup(buf);
+        table->proto = CMD_ESp;
+        table->action.ESp = do_cmd_set_mode;
+        table->val = (long)m;
+        qe_register_cmd_table(table, NULL);
     }
-    *q = '\0';
-    strcat(buf, "-mode");
-    table->name = strdup(buf);
-    table->proto = CMD_ESp;
-    table->action.ESp = do_cmd_set_mode;
-    table->val = (long)m;
-    qe_register_cmd_table(table, NULL);
 }
 
 static ModeDef *find_mode(const char *mode_name)
@@ -748,6 +751,79 @@ void text_move_left_right_visual(EditState *s, int dir)
     }
 }
 
+/* mouse get cursor func */
+
+/* called each time the cursor could be displayed */
+typedef struct {
+    int yd;
+    int xd;
+    int dy_min;
+    int dx_min;
+    int offset_found;
+} MouseGotoContext;
+
+/* distance from x to segment [x1,x2-1] */
+static int seg_dist(int x, int x1, int x2)
+{
+    if (x <= x1)
+        return x1 - x;
+    else if (x >= x2)
+        return x - x2 + 1;
+    else
+        return 0;
+}
+
+/* XXX: would need two pass in the general case (first search line,
+   then colunm */
+static int mouse_goto_func(DisplayState *ds,
+                           int offset1, int offset2, int line_num,
+                           int x, int y, int w, int h)
+{
+    MouseGotoContext *m = ds->cursor_opaque;
+    int dy, dx;
+
+    dy = seg_dist(m->yd, y, y + h);
+    if (dy < m->dy_min) {
+        m->dy_min = dy;
+        m->dx_min = 0x3fffffff;
+    }
+    if (dy == m->dy_min) {
+        dx = seg_dist(m->xd, x, x + w);
+        if (dx < m->dx_min) {
+            m->dx_min = dx;
+            m->offset_found = offset1;
+            /* fast exit test */
+            if (dy == 0 && dx == 0)
+                return -1;
+        }
+    }
+    return 0;
+}
+
+/* go to left or right in visual order */
+void text_mouse_goto(EditState *s, int x, int y)
+{
+    QEmacsState *qs = s->qe_state;
+    MouseGotoContext m1, *m = &m1;
+    DisplayState ds1, *ds = &ds1;
+
+    m->dx_min = 0x3fffffff;
+    m->dy_min = 0x3fffffff;
+    m->xd = x;
+    m->yd = y;
+    m->offset_found = s->offset; /* fail safe */
+
+    display_init(ds, s, DISP_CURSOR_SCREEN);
+    ds->cursor_opaque = m;
+    ds->cursor_func = mouse_goto_func;
+    display1(ds);
+
+    s->offset = m->offset_found;
+    /* activate window (need more ideas for popups) */
+    if (!(s->flags & WF_POPUP))
+        qs->active_window = s;
+}
+
 int to_hex(int key)
 {
     if (key >= '0' && key <= '9')
@@ -762,6 +838,8 @@ int to_hex(int key)
 
 void do_char(EditState *s, int key)
 {
+    if (s->b->flags & BF_READONLY)
+        return;
     if (s->mode->write_char)
         s->mode->write_char(s, key);
 }
@@ -861,6 +939,10 @@ void do_tab(EditState *s)
 void do_return(EditState *s)
 {
     u8 ch;
+
+    if (s->b->flags & BF_READONLY)
+        return;
+
     ch = '\n';
     eb_insert(s->b, s->offset, &ch, 1);
     s->offset++;
@@ -878,11 +960,29 @@ void do_set_mark(EditState *s)
     s->b->mark = s->offset;
 }
 
+EditBuffer *new_yank_buffer(void)
+{
+    QEmacsState *qs = &qe_state;
+    EditBuffer *b;
+
+    if (++qs->yank_current == NB_YANK_BUFFERS)
+        qs->yank_current = 0;
+    b = qs->yank_buffers[qs->yank_current];
+    if (b)
+        eb_free(b);
+    b = eb_new("*yank*", BF_SYSTEM);
+    qs->yank_buffers[qs->yank_current] = b;
+    return b;
+}
+
 void do_kill_region(EditState *s, int kill)
 {
     int len, p1, p2, tmp, offset1;
     QEmacsState *qs = s->qe_state;
     EditBuffer *b;
+
+    if (s->b->flags & BF_READONLY)
+        return;
 
     p2 = s->offset;
     if (kill == 2) {
@@ -906,19 +1006,13 @@ void do_kill_region(EditState *s, int kill)
         p2 = tmp;
     }
     len = p2 - p1;
-    if (++qs->yank_current == NB_YANK_BUFFERS)
-        qs->yank_current = 0;
-    b = qs->yank_buffers[qs->yank_current];
-    if (b)
-        eb_free(b);
-    b = eb_new("*yank*");
-    b->save_log = 0;
-    qs->yank_buffers[qs->yank_current] = b;
+    b = new_yank_buffer();
     eb_insert_buffer(b, 0, s->b, p1, len);
     if (kill) {
         eb_delete(s->b, p1, len);
         s->offset = p1;
     }
+    selection_activate(qs->screen);
 }
 
 void do_yank(EditState *s)
@@ -926,6 +1020,12 @@ void do_yank(EditState *s)
     int size;
     QEmacsState *qs = s->qe_state;
     EditBuffer *b;
+
+    if (s->b->flags & BF_READONLY)
+        return;
+
+    /* if the GUI selection is used, it will be handled in the GUI code */
+    selection_request(qs->screen);
 
     b = qs->yank_buffers[qs->yank_current];
     if (!b)
@@ -936,6 +1036,7 @@ void do_yank(EditState *s)
         s->offset += size;
     }
 }
+
 void do_yank_pop(EditState *s)
 {
     QEmacsState *qs = s->qe_state;
@@ -1064,7 +1165,7 @@ void do_refresh(EditState *s);
 
 void display_mode_line(EditState *s)
 {
-    int percent;
+    int percent, mod;
     char buf[256], *q;
     int line_num, col_num, wrap_mode;
 
@@ -1081,9 +1182,11 @@ void display_mode_line(EditState *s)
             else if (s->wrap == WRAP_WORD)
                 wrap_mode = 'W';
         }
-        q += sprintf(q, "%c-:%s  %-20s  (%s", 
+        mod = s->b->modified ? '*' : '-';
+        q += sprintf(q, "%c-:%c%c  %-20s  (%s", 
                      wrap_mode,
-                     s->b->modified ? "**" : "--",
+                     s->b->flags & BF_READONLY ? '%' : mod,
+                     mod,
                      s->b->name,
                      s->mode->name);
         if (!s->insert)
@@ -1446,7 +1549,7 @@ static void flush_line(DisplayState *s,
             ls->crc = crc;
 
             /* display ! */
-            
+
             get_style(e, &default_style, 0);
             x = e->xleft;
             y = e->ytop + s->y;
@@ -1750,6 +1853,18 @@ int display_char_bidir(DisplayState *s, int offset1, int offset2,
     int space, style, istab;
 
     style = (ch >> STYLE_SHIFT);
+
+    /* special code to colorize block */
+    if (qe_state.colorize_selection) {
+        EditState *e = s->edit_state;
+        int mark = e->b->mark;
+        int offset = e->offset;
+        
+        if ((offset1 >= offset && offset1 < mark) ||
+            (offset1 >= mark && offset1 < offset))
+            style = QE_STYLE_SELECTION;
+    }
+
     ch = ch & ~STYLE_MASK;
     space = (ch == ' ');
     istab = (ch == '\t');
@@ -2314,7 +2429,8 @@ void exec_command(EditState *s, CmdDef *d, int argval)
             if (d->action.ES != do_backspace)
                 s->compose_len = 0;
         }
-        
+        save_selection();
+
         switch(d->proto) {
         case CMD_ES:
             d->action.ES(s);
@@ -2436,10 +2552,6 @@ int edit_loop(QEmacsState *qs)
         for(;;) {
             dpy_flush(&global_screen);
             key = get_key(&global_screen);
-            if (key == KEY_PAINT) {
-                edit_display(qs);
-                continue;
-            }
             keys[nb_keys++] = key;
             s = qs->active_window;
             if (!s->minibuf) {
@@ -2547,18 +2659,13 @@ void print_at_byte(QEditScreen *screen,
                    int x, int y, int width, int height,
                    const char *str, int style_index)
 {
-    unsigned int ubuf[256], *uq;
-    const u8 *p;
+    unsigned int ubuf[256];
+    int len;
     QEStyleDef style;
     QEFont *font;
     CSSRect rect;
 
-    /* convert to unicode buf */
-    p = (const u8 *)str;
-    uq = ubuf;
-    while (*p != '\0') {
-        *uq++ = *p++;
-    }
+    len = utf8_to_unicode(ubuf, sizeof(ubuf) / sizeof(ubuf[0]), str);
     get_style(NULL, &style, style_index);
 
     /* clip rectangle */
@@ -2573,7 +2680,7 @@ void print_at_byte(QEditScreen *screen,
                    style.bg_color);
     font = select_font(screen, style.font_style, style.font_size);
     draw_text(screen, font, x, y + font->ascent, 
-              ubuf, uq - ubuf, style.fg_color);
+              ubuf, len, style.fg_color);
 }
 
 void put_status(EditState *s, const char *fmt, ...)
@@ -2659,15 +2766,15 @@ static void compute_client_area(EditState *s)
     y2 = s->y2;
     if (s->flags & WF_MODELINE)
         y2 -= qs->mode_line_height;
-    if (s->flags & WF_LBORDER)
+    if (s->flags & WF_POPUP) {
         x1 += qs->border_width;
-    if (s->flags & WF_RBORDER)
         x2 -= qs->border_width;
-    if (s->flags & WF_TBORDER)
         y1 += qs->border_width;
-    if (s->flags & WF_BBORDER)
         y2 -= qs->border_width;
-
+    }
+    if (s->flags & WF_RSEPARATOR)
+        x2 -= qs->separator_width;
+        
     s->xleft = x1;
     s->ytop = y1;
     s->width = x2 - x1;
@@ -2731,26 +2838,6 @@ void edit_close(EditState *s)
     free(s);
 }
 
-/* make a generic array alloc */
-void add_string(StringArray *cs, const char *str)
-{
-    char **tmp, *v;
-
-    int n;
-    if (cs->count >= cs->nb_allocated) {
-        n = cs->nb_allocated + 32;
-        tmp = realloc(cs->outputs, n * sizeof(char *));
-        if (!tmp)
-            return;
-        cs->outputs = tmp;
-        cs->nb_allocated = n;
-    }
-    v = strdup(str);
-    if (!v)
-        return;
-    cs->outputs[cs->count++] = v;
-}
-
 /* XXX: buffer overflows */
 void file_completion(StringArray *cs, const char *input)
 {
@@ -2777,12 +2864,10 @@ void file_completion(StringArray *cs, const char *input)
     strcat(file, "*");
     ffs = find_file_open(path, file);
     while (find_file_next(ffs, filename, sizeof(filename)) == 0) {
-        p = strrchr(filename, '/');
-        if (p) {
-            memcpy(file, input, input_path_len);
-            strcpy(file + input_path_len, p + 1);
-            add_string(cs, file);
-        }
+        p = basename(filename);
+        memcpy(file, input, input_path_len);
+        strcpy(file + input_path_len, p);
+        add_string(cs, file);
     }
 
     find_file_close(ffs);
@@ -2796,7 +2881,7 @@ void buffer_completion(StringArray *cs, const char *input)
 
     len = strlen(input);
     for(b = qs->first_buffer; b != NULL; b = b->next) {
-        if (!strncmp(b->name, input, len))
+        if (!(b->flags & BF_SYSTEM) && !strncmp(b->name, input, len))
             add_string(cs, b->name);
     }
 }
@@ -2817,7 +2902,7 @@ void do_completion(EditState *s)
     char input[1024];
     int len, count, i, match_len, c;
     StringArray cs;
-    char **outputs;
+    StringItem **outputs;
     EditBuffer *b;
     EditState *e;
     int w, h, h1, w1;
@@ -2828,8 +2913,8 @@ void do_completion(EditState *s)
     len = eb_get_str(s->b, input, sizeof(input));
     memset(&cs, 0, sizeof(cs));
     completion_function(&cs, input);
-    count = cs.count;
-    outputs = cs.outputs;
+    count = cs.nb_items;
+    outputs = cs.items;
 #if 0
     printf("count=%d\n", count);
     for(i=0;i<count;i++)
@@ -2841,31 +2926,31 @@ void do_completion(EditState *s)
     /* compute the longest match len */
     match_len = len;
     for(;;) {
-        c = outputs[0][match_len];
+        c = outputs[0]->str[match_len];
         if (c == '\0')
             break;
         for(i=1;i<count;i++)
-            if (outputs[i][match_len] != c)
+            if (outputs[i]->str[match_len] != c)
                 goto no_match;
         match_len++;
     }
  no_match:
     if (match_len > len) {
         /* add the possible chars */
-        eb_write(s->b, 0, outputs[0], match_len);
+        eb_write(s->b, 0, outputs[0]->str, match_len);
         s->offset = match_len;
     } else {
         if (count > 1) {
             /* if more than one match, then display them in a new popup
                buffer */
             if (!completion_popup_window) {
-                b = eb_new("*completion*");
+                b = eb_new("*completion*", BF_READONLY);
                 w1 = qs->screen->width;
                 h1 = qs->screen->height - qs->status_height;
                 w = (w1 * 3) / 4;
                 h = (h1 * 3) / 4;
                 e = edit_new(b, (w1 - w) / 2, (h1 - h) / 2, w, h, 
-                             WF_POPUP | WF_BORDERS);
+                             WF_POPUP);
                 do_refresh(e);
                 completion_popup_window = e;
                 completion_popup_buffer = b;
@@ -2879,14 +2964,12 @@ void do_completion(EditState *s)
                       "Press prior or next to scroll in this completion buffer\n\n");
             qsort(outputs, count, sizeof(char *), qsort_strcmp);
             for(i=0;i<count;i++) {
-                eb_printf(b, "%s\n", outputs[i]);
+                eb_printf(b, "%s\n", outputs[i]->str);
             }
         }
     }
  the_end:
-    for(i=0;i<count;i++)
-        free(outputs[i]);
-    free(outputs);
+    free_strings(&cs);
 }
 
 /* scroll in history popup */
@@ -2912,25 +2995,21 @@ void do_history(EditState *s, int dir)
     if (!hist)
         return;
     index = minibuffer_history_index + dir;
-    if (index < 0 || index >= hist->count)
+    if (index < 0 || index >= hist->nb_items)
         return;
     if (qs->last_cmd_func != do_history) {
         /* save currently edited line */
         eb_get_str(s->b, buf, sizeof(buf));
-        str = strdup(buf);
-        if (str) {
-            free(hist->outputs[hist->count - 1]);
-            hist->outputs[hist->count - 1] = str;
-        }
+        set_string(hist, hist->nb_items - 1, buf);
         minibuffer_history_saved_offset = s->offset;
     }
     /* insert history text */
     minibuffer_history_index = index;
-    str = hist->outputs[index];
+    str = hist->items[index]->str;
     eb_delete(s->b, 0, s->b->total_size);
     len = strlen(str);
     eb_write(s->b, 0, str, len);
-    if (index == hist->count - 1) {
+    if (index == hist->nb_items - 1) {
         s->offset = minibuffer_history_saved_offset;
     } else {
         s->offset = len;
@@ -2946,12 +3025,12 @@ int edit_line(char *buf, int buf_size, const char *input,
               const char *prompt, StringArray *hist, 
               CompletionFunc completion_func)
 {
-    EditState *s;
+    EditState *s, *saved_active;
     QEmacsState *qs = &qe_state;
     EditBuffer *b;
     int len, ret;
 
-    b = eb_new("*minibuf*");
+    b = eb_new("*minibuf*", BF_SYSTEM);
     s = edit_new (b, 0, qs->screen->height - qs->status_height,
                   qs->screen->width, qs->status_height, 0);
     do_set_mode(s, &minibuffer_mode, NULL);
@@ -2961,6 +3040,7 @@ int edit_line(char *buf, int buf_size, const char *input,
     s->default_style = QE_STYLE_MINIBUF;
     s->wrap = WRAP_TRUNCATE;
 
+    saved_active = qs->active_window;
     qs->active_window = s;
 
     completion_popup_buffer = NULL;
@@ -2969,7 +3049,7 @@ int edit_line(char *buf, int buf_size, const char *input,
     minibuffer_history = hist;
     minibuffer_history_saved_offset = 0;
     if (hist) {
-        minibuffer_history_index = hist->count;
+        minibuffer_history_index = hist->nb_items;
         add_string(hist, "");
     }
     ret = edit_loop(qs);
@@ -2982,17 +3062,20 @@ int edit_line(char *buf, int buf_size, const char *input,
     }
 
     len = eb_get_str(s->b, buf, buf_size);
-    if (hist && hist->count > 0) {
+    if (hist && hist->nb_items > 0) {
         /* if null string, do not insert in history */
-        hist->count--;
-        free(hist->outputs[hist->count]);
-        hist->outputs[hist->count] = NULL;
+        hist->nb_items--;
+        free(hist->items[hist->nb_items]);
+        hist->items[hist->nb_items] = NULL;
         if (buf[0] != '\0')
             add_string(hist, buf);
     }
 
     edit_close(s);
     eb_free(b);
+    /* restore active window */
+    qs->active_window = saved_active;
+
     /* force status update */
     strcpy(qe_state.status_shadow, " ");
     put_status(NULL, "");
@@ -3042,7 +3125,7 @@ void do_switch_to_buffer(EditState *s, const char *bufname1)
         /* XXX: improve heuristic */
         /* predict the most suitable buffer: not visible, not special */
         for(b = qs->first_buffer; b != NULL; b = b->next) {
-            if (b->name[0] != '*') {
+            if (!(b->flags & BF_SYSTEM)) {
                 for(e = qs->first_window; e != NULL; e = e->next_window) {
                     if (e->b == b)
                         break;
@@ -3063,9 +3146,14 @@ void do_switch_to_buffer(EditState *s, const char *bufname1)
     
     b = eb_find(bufname);
     if (!b)
-        b = eb_new(bufname);
+        b = eb_new(bufname, BF_SAVELOG);
     if (b)
         switch_to_buffer(s, b);
+}
+
+void do_toggle_read_only(EditState *s)
+{
+    s->b->flags ^= BF_READONLY;
 }
 
 void do_kill_buffer(EditState *s, const char *bufname1)
@@ -3087,13 +3175,14 @@ void do_kill_buffer(EditState *s, const char *bufname1)
     if (!b) {
         put_status(s, "No match");
     } else {
-        if (b->modified) {
+        /* if associated to a filename, then ask */
+        if (b->modified && b->filename[0] != '\0') {
             snprintf(buf, sizeof(buf), 
                      "Buffer %s modified; kill anyway? (yes or no) ", bufname);
             if (edit_line(bufname, sizeof(bufname), NULL, 
                           buf, NULL, NULL) < 0)
                 return;
-            if (strcmp(buf, "yes") != 0)
+            if (strcmp(bufname, "yes") != 0)
                 return;
         }
         /* now delete each window containing the buffer */
@@ -3108,11 +3197,11 @@ void do_kill_buffer(EditState *s, const char *bufname1)
 
         /* find a new buffer to switch to */
         for(b1 = qs->first_buffer; b1 != NULL; b1 = b1->next) {
-            if (b1 != b && b1->name[0] != '*')
+            if (b1 != b && !(b1->flags & BF_SYSTEM))
                 break;
         }
         if (!b1) 
-            b1 = eb_new("*scratch*");
+            b1 = eb_new("*scratch*", BF_SAVELOG);
 
         /* if the buffer remains because we cannot delete the main
            window, then switch to the scratch buffer */
@@ -3131,57 +3220,65 @@ void do_kill_buffer(EditState *s, const char *bufname1)
 
 static StringArray file_history;
 
-void do_load(EditState *s, const char *filename)
+void do_load(EditState *s, const char *filename1)
 {
     char buf[1024];
+    char filename[1024];
     int len, best_probe_percent, percent, ret, saved;
     ModeDef *m, *selected_mode;
     ModeProbeData probe_data;
     EditBuffer *b;
     struct stat st;
 
-    if (filename == NULL) {
+    if (filename1 == NULL) {
         if (edit_line(buf, sizeof(buf), buf, 
                       "Find file: ", &file_history, file_completion) < 0)
             return;
     } else {
-        strcpy(buf, filename);
+        strcpy(buf, filename1);
     }
     
+    /* compute full name */
+    canonize_absolute_path(filename, sizeof(filename), buf);
+
     /* see if file is already edited */
-    b = eb_find_file(buf);
+    b = eb_find_file(filename);
     if (b) {
         switch_to_buffer(s, b);
         return;
     }
 
     /* create new buffer */
-    b = eb_new("");
-    set_filename(b, buf);
+    b = eb_new("", BF_SAVELOG);
+    set_filename(b, filename);
 
     s->offset = 0;
     s->wrap = WRAP_LINE;
     
     if (stat(b->filename, &st) < 0) {
         put_status(s, "(New file)");
+        probe_data.mode = 0666; /* regular file */
     } else {
-        saved = b->save_log;
-        b->save_log = 0;
-        if (st.st_size < MIN_MMAP_SIZE)
-            ret = load_buffer(b, b->filename, 0);
-        else {
-            ret = mmap_buffer(b, b->filename);
-            if (ret < 0) {
+        probe_data.mode = st.st_mode;
+        if (S_ISREG(st.st_mode)) {
+            saved = b->save_log;
+            b->save_log = 0;
+            if (st.st_size < MIN_MMAP_SIZE)
                 ret = load_buffer(b, b->filename, 0);
+            else {
+                ret = mmap_buffer(b, b->filename);
+                if (ret < 0) {
+                    ret = load_buffer(b, b->filename, 0);
+                }
             }
+            if (ret < 0) {
+                put_status(s, "Could not read file");
+            } else {
+                put_status(s, "");
+            }
+            b->modified = 0;
+            b->save_log = saved;
         }
-        if (ret < 0) {
-            put_status(s, "Could not read file");
-        } else {
-            put_status(s, "");
-        }
-        b->modified = 0;
-        b->save_log = saved;
     }
 
     /* autodetect mode */
@@ -3243,7 +3340,7 @@ void do_quit(EditState *s)
 
     modified = 0;
     for(b = qs->first_buffer; b != NULL; b = b->next) {
-        if (b->name[0] != '*' && b->modified)
+        if (!(b->flags & BF_SYSTEM) && b->filename[0] != '\0' && b->modified)
             modified = 1;
     }
     
@@ -3471,6 +3568,9 @@ void do_query_replace(EditState *s)
     int search_bytes_len, replace_bytes_len, nb_reps, found_offset;
     int replace_all, ch;
     
+    if (s->b->flags & BF_READONLY)
+        return;
+
     if (edit_line(search_str, sizeof(search_str), NULL, 
                   "Query replace: ", &search_history, NULL) <= 0)
         return;
@@ -3559,7 +3659,13 @@ void do_refresh(EditState *s1)
     int width, height, old_h, new_h;
 
     /* recompute various dimensions */
+    if (qs->screen->media & CSS_MEDIA_TTY) {
+        qs->separator_width = 1;
+    } else {
+        qs->separator_width = 4;
+    }
     qs->border_width = 1; /* XXX: adapt to display type */
+    
     width = qs->screen->width;
     height = qs->screen->height;
     new_status_height = get_line_height(qe_state.screen, 
@@ -3612,7 +3718,7 @@ void do_refresh(EditState *s1)
     /* invalidate all the edit windows and draw borders */
     for(e = qs->first_window; e != NULL; e = e->next_window) {
         edit_invalidate(e);
-        if (e->flags & WF_BORDERS) {
+        if (e->flags & (WF_POPUP | WF_RSEPARATOR)) {
             CSSRect rect;
             QEColor color;
             rect.x1 = 0;
@@ -3621,25 +3727,24 @@ void do_refresh(EditState *s1)
             rect.y2 = qs->height;
             set_clip_rectangle(qs->screen, &rect);
             color = qe_styles[QE_STYLE_MODE_LINE].bg_color;
-            if (e->flags & WF_LBORDER) {
+            if (e->flags & WF_POPUP) {
                 fill_rectangle(qs->screen, 
                                e->x1, e->y1, 
                                qs->border_width, e->y2 - e->y1, color);
-            }
-            if (e->flags & WF_RBORDER) {
                 fill_rectangle(qs->screen, 
                                e->x2 - qs->border_width, e->y1, 
                                qs->border_width, e->y2 - e->y1, color);
-            }
-            if (e->flags & WF_TBORDER) {
                 fill_rectangle(qs->screen, 
                                e->x1, e->y1, 
                                e->x2 - e->x1, qs->border_width, color);
-            }
-            if (e->flags & WF_BBORDER) {
                 fill_rectangle(qs->screen, 
                                e->x1, e->y2 - qs->border_width, 
                                e->x2 - e->x1, qs->border_width, color);
+            }
+            if (e->flags & WF_RSEPARATOR) {
+                fill_rectangle(qs->screen, 
+                               e->x2 - qs->separator_width, e->y1, 
+                               qs->separator_width, e->y2 - e->y1, color);
             }
         }
     }
@@ -3659,6 +3764,9 @@ void do_other_window(EditState *s)
     qs->active_window = e;
 }
 
+/* Delete a window and try to resize other window so that it get
+   covered. If force is not true, do not accept to kill window if it
+   is the only window or if it is the minibuffer window. */
 void do_delete_window(EditState *s, int force)
 {
     QEmacsState *qs = s->qe_state;
@@ -3728,7 +3836,7 @@ void do_delete_other_windows(EditState *s)
     s->x1 = 0;
     s->x2 = qs->width;
     s->y2 = qs->height - qs->status_height;
-    s->flags &= ~WF_BORDERS;
+    s->flags &= ~WF_RSEPARATOR;
     compute_client_area(s);
     do_refresh(s);
 }
@@ -3748,11 +3856,12 @@ void do_split_window(EditState *s, int horiz)
         e = edit_new(s->b, x, s->y1,
                      s->x2 - x, s->y2 - s->y1, WF_MODELINE);
         s->x2 = x;
-        s->flags |= WF_RBORDER;
+        s->flags |= WF_RSEPARATOR;
     } else {
         y = (s->y2 + s->y1) / 2;
         e = edit_new(s->b, s->x1, y,
-                     s->x2 - s->x1, s->y2 - y, WF_MODELINE);
+                     s->x2 - s->x1, s->y2 - y, 
+                     WF_MODELINE | (s->flags & WF_RSEPARATOR));
         s->y2 = y;
     }
     compute_client_area(s);
@@ -3868,7 +3977,7 @@ void qe_get_event(QEEvent *ev)
         }
         if (ret) {
             /* temporary kludge to redisplay */
-            ev->key = KEY_PAINT;
+            ev->type = QE_UPDATE_EVENT;
             break;
         }
         ret = qs->screen->dpy.dpy_poll(qs->screen, pd, ev);
@@ -3921,6 +4030,253 @@ void qe_event_init(void)
     setitimer(ITIMER_VIRTUAL, &itimer, NULL);
 }
 
+
+void window_get_min_size(EditState *s, int *w_ptr, int *h_ptr)
+{
+    QEmacsState *qs = &qe_state;
+    int w, h;
+
+    /* XXX: currently, fixed height */
+    w = 8;
+    h = 8;
+    if (s->flags & WF_MODELINE)
+        h += qs->mode_line_height;
+    *w_ptr = w;
+    *h_ptr = h;
+}
+
+/* resize a window on bottom right edge */
+void window_resize(EditState *s, int target_w, int target_h)
+{
+    QEmacsState *qs = &qe_state;
+    EditState *e;
+    int delta_y, delta_x, min_w, min_h, new_h, new_w;
+
+    delta_x = target_w - (s->x2 - s->x1);
+    delta_y = target_h - (s->y2 - s->y1);
+
+    /* then see if we can resize without having too small windows */
+    window_get_min_size(s, &min_w, &min_h);
+    if (target_w < min_w ||
+        target_h < min_h)
+        return;
+    /* check if moving would uncover empty regions */
+    if ((s->x2 >= qs->screen->width && delta_x != 0) ||
+        (s->y2 >= qs->screen->height - qs->status_height && delta_y != 0))
+        return;
+
+    for(e = qs->first_window; e != NULL; e = e->next_window) {
+        if (e->minibuf || e == s)
+            continue;
+        window_get_min_size(e, &min_w, &min_h);
+        if (e->y1 == s->y2) {
+            new_h = e->y2 - e->y1 - delta_y;
+            goto test_h;
+        } else if (e->y2 == s->y2) {
+            new_h = e->y2 - e->y1 + delta_y;
+        test_h:
+            if (new_h < min_h)
+                return;
+        }
+        if (e->x1 == s->x2) {
+            new_w = e->x2 - e->x1 - delta_x;
+            goto test_w;
+        } else if (e->x2 == s->x2) {
+            new_w = e->x2 - e->x1 + delta_x;
+        test_w:
+            if (new_w < min_w)
+                return;
+        }
+    }
+
+    /* now everything is OK, we can resize all windows */
+    for(e = qs->first_window; e != NULL; e = e->next_window) {
+        if (e->minibuf || e == s)
+            continue;
+        if (e->y1 == s->y2)
+            e->y1 += delta_y;
+        else if (e->y2 == s->y2)
+            e->y2 += delta_y;
+        if (e->x1 == s->x2)
+            e->x1 += delta_x;
+        else if (e->x2 == s->x2)
+            e->x2 += delta_x;
+        compute_client_area(e);
+    }
+    s->x2 = s->x1 + target_w;
+    s->y2 = s->y1 + target_h;
+    compute_client_area(s);
+}
+
+/* mouse handling */
+
+#define MOTION_NONE       0
+#define MOTION_MODELINE   1
+#define MOTION_RSEPARATOR 2
+#define MOTION_TEXT       3
+
+static int motion_type = MOTION_NONE;
+static EditState *motion_target;
+static int motion_x, motion_y;
+
+int check_motion_target(EditState *s)
+{
+    QEmacsState *qs = &qe_state;
+    EditState *e;
+    /* first verify that window is always valid */
+    for(e = qs->first_window; e != NULL; e = e->next_window) {
+        if (e == motion_target)
+            break;
+    }
+    return e != NULL;
+}
+
+/* remove temporary selection colorization and selection area */
+static void save_selection(void)
+{
+    EditState *e;
+    
+    if (qe_state.colorize_selection) {
+        qe_state.colorize_selection = 0;
+        if (motion_type == MOTION_TEXT) {
+            motion_type = MOTION_NONE;
+            e = motion_target;
+            if (!check_motion_target(e))
+                return;
+            do_kill_region(e, 0);
+        }
+    }
+}
+
+void mouse_event(QEEvent *ev)
+{
+    QEmacsState *qs = &qe_state;
+    EditState *e;
+    int mouse_x, mouse_y;
+    mouse_x = ev->button_event.x;
+    mouse_y = ev->button_event.y;
+
+    switch(ev->type) {
+    case QE_BUTTON_RELEASE_EVENT:
+        save_selection();
+        motion_type = MOTION_NONE;
+        break;
+
+    case QE_BUTTON_PRESS_EVENT:
+        for(e = qs->first_window; e != NULL; e = e->next_window) {
+            /* test if mouse is inside the text area */
+            if (mouse_x >= e->xleft && mouse_x < e->xleft + e->width &&
+                mouse_y >= e->ytop && mouse_y < e->ytop + e->height) {
+                if (e->mode->mouse_goto) {
+                    save_selection();
+                    e->mode->mouse_goto(e, mouse_x - e->xleft,
+                                        mouse_y - e->ytop);
+                    switch(ev->button_event.button) {
+                    case QE_BUTTON_LEFT:
+                        motion_type = MOTION_TEXT;
+                        motion_x = 0; /* indicate first move */
+                        motion_target = e;
+                        break;
+                    case QE_BUTTON_MIDDLE:
+                        do_yank(e);
+                        break;
+                    }
+                    edit_display(qs);
+                    dpy_flush(qs->screen);
+                }
+                break;
+            }
+            /* test if inside modeline */
+            if ((e->flags & WF_MODELINE) &&
+                mouse_x >= e->xleft && mouse_x < e->xleft + e->width &&
+                mouse_y >= e->ytop + e->height && 
+                mouse_y < e->ytop + e->height + qs->mode_line_height) {
+                /* mark that motion can occur */
+                motion_type = MOTION_MODELINE;
+                motion_target = e;
+                motion_y = e->ytop + e->height;
+                break;
+            }
+            /* test if inside right window separator */
+            if ((e->flags & WF_RSEPARATOR) &&
+                mouse_x >= e->x2 - qs->separator_width && mouse_x < e->x2 &&
+                mouse_y >= e->ytop && mouse_y < e->ytop + e->height) {
+                /* mark that motion can occur */
+                motion_type = MOTION_RSEPARATOR;
+                motion_target = e;
+                motion_x = e->x2 - qs->separator_width;
+                break;
+            }
+        }
+        break;
+    case QE_MOTION_EVENT:
+        switch(motion_type) {
+        case MOTION_NONE:
+        default:
+            break;
+        case MOTION_TEXT:
+            {
+                EditState *e = motion_target;
+                if (!check_motion_target(e)) {
+                    qe_state.colorize_selection = 0;
+                    motion_type = MOTION_NONE;
+                } else {
+                    /* put a mark if first move */
+                    if (!motion_x) {
+                        e->b->mark = e->offset;
+                        motion_x = 1;
+                    }
+                    /* highlight selection */
+                    qe_state.colorize_selection = 1;
+                    if (mouse_x >= e->xleft && mouse_x < e->xleft + e->width &&
+                        mouse_y >= e->ytop && mouse_y < e->ytop + e->height) {
+                            /* if inside the buffer, then update cursor 
+                            position */
+                            e->mode->mouse_goto(e, mouse_x - e->xleft,
+                                                mouse_y - e->ytop);
+                            edit_display(qs);
+                            dpy_flush(qs->screen);
+                     }
+                }
+            }
+            break;
+        case MOTION_MODELINE:
+            if ((mouse_y / 8) != (motion_y / 8)) {
+                if (!check_motion_target(motion_target)) {
+                    motion_type = MOTION_NONE;
+                } else {
+                    motion_y = mouse_y;
+                    window_resize(motion_target, 
+                                  motion_target->x2 - motion_target->x1,
+                                  motion_y - motion_target->y1);
+                    do_refresh(qs->first_window);
+                    edit_display(qs);
+                    dpy_flush(qs->screen);
+                }
+            }
+            break;
+        case MOTION_RSEPARATOR:
+            if ((mouse_x / 8) != (motion_x / 8)) {
+                if (!check_motion_target(motion_target)) {
+                    motion_type = MOTION_NONE;
+                } else {
+                    motion_x = mouse_x;
+                    window_resize(motion_target, 
+                                  motion_x - motion_target->x1,
+                                  motion_target->y2 - motion_target->y1);
+                    do_refresh(qs->first_window);
+                    edit_display(qs);
+                    dpy_flush(qs->screen);
+                }
+            }
+            break;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
 int get_key(QEditScreen *s)
 {
     QEmacsState *qs = &qe_state;
@@ -3929,9 +4285,31 @@ int get_key(QEditScreen *s)
  redo:
     if (qs->macro_key_index == -1) {
         qe_get_event(&ev);
-        key = ev.key;
-        if (qs->defining_macro) {
-            macro_add_key(key);
+        switch(ev.type) {
+        case QE_KEY_EVENT:
+            key = ev.key_event.key;
+            if (qs->defining_macro) {
+                macro_add_key(key);
+            }
+            break;
+        case QE_EXPOSE_EVENT:
+            do_refresh(qs->first_window);
+            goto redraw;
+        case QE_UPDATE_EVENT:
+        redraw:
+            edit_display(qs);
+            dpy_flush(s);
+            goto redo;
+        case QE_BUTTON_PRESS_EVENT:
+        case QE_BUTTON_RELEASE_EVENT:
+        case QE_MOTION_EVENT:
+            mouse_event(&ev);
+            goto redo;
+        case QE_SELECTION_CLEAR_EVENT:
+            save_selection();
+            goto redraw;
+        default:
+            goto redo;
         }
     } else {
         if (qs->macro_key_index >= qs->nb_macro_keys) {
@@ -4004,6 +4382,7 @@ ModeDef text_mode = {
     move_word_left_right: text_move_word_left_right,
     scroll_up_down: text_scroll_up_down,
     write_char: text_write_char,
+    mouse_goto: text_mouse_goto,
 };
 
 ModeDef minibuffer_mode = {
@@ -4022,6 +4401,7 @@ ModeDef minibuffer_mode = {
     move_word_left_right: text_move_word_left_right,
     scroll_up_down: minibuf_complete_scroll_up_down,
     write_char: text_write_char,
+    mouse_goto: text_mouse_goto,
 };
 
 #include "qeconfig.h"
@@ -4300,7 +4680,7 @@ static CmdOptionDef cmd_options[] = {
     { NULL },
 };
 
-#if defined(__GNUC__) || defined(__TINYC__)
+#if (defined(__GNUC__) || defined(__TINYC__)) && !defined(__BOUNDS_CHECKING_ON)
 static inline void init_all_modules(void)
 {
     int (*initcall)(void);
@@ -4309,6 +4689,7 @@ static inline void init_all_modules(void)
     ptr = (void **)&__initcall_first;
     for(;;) {
         ptr++;
+        /* NOTE: if bound checking is on, this dereference is incorrect */
         initcall = *ptr;
         if (initcall == NULL)
             break;
@@ -4410,7 +4791,7 @@ int main(int argc, char **argv)
     qe_state.screen = &global_screen;
 
     /* create first buffer */
-    b = eb_new("*scratch*");
+    b = eb_new("*scratch*", BF_SAVELOG);
 
     /* will be positionned by do_refresh() */
     s = edit_new(b, 0, 0, 0, 0, WF_MODELINE);

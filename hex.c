@@ -312,6 +312,7 @@ ModeDef ascii_mode = {
     move_bol: hex_move_bol,
     move_eol: hex_move_eol,
     scroll_up_down: text_scroll_up_down,
+    mouse_goto: text_mouse_goto,
 };
 
 ModeDef hex_mode = {
@@ -329,6 +330,7 @@ ModeDef hex_mode = {
     move_eol: hex_move_eol,
     scroll_up_down: text_scroll_up_down,
     write_char: hex_write_char,
+    mouse_goto: text_mouse_goto,
 };
 
 static int hex_init(void)

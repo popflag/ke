@@ -170,3 +170,33 @@ void umemmove(unsigned int *dest, unsigned int *src, int len)
 {
     memmove(dest, src, len * sizeof(unsigned int));
 }
+
+int utf8_to_unicode(unsigned int *dest, int dest_length, 
+                    const char *str)
+{
+    const char *p;
+    unsigned int *uq, *uq_end, c;
+
+    if (dest_length <= 0)
+        return 0;
+
+    p = str;
+    uq = dest;
+    uq_end = dest + dest_length - 1;
+    for(;;) {
+        if (uq >= uq_end)
+            break;
+        c = *(u8 *)p;
+        if (c == '\0')
+            break;
+        if (c >= 128) {
+            *uq++ = charset_to_unicode(p, CHARSET_UTF8);
+            p += utf8_length[c];
+        } else {
+            p++;
+            *uq++ = c;
+        }
+    }
+    *uq = 0;
+    return uq - dest;
+}

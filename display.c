@@ -190,3 +190,15 @@ QEFont *select_font(QEditScreen *s, int style, int size)
     font_cache_timestamp++;
     return fc;
 }
+
+void selection_activate(QEditScreen *s)
+{
+    if (s->dpy.dpy_selection_activate)
+        s->dpy.dpy_selection_activate(s);
+}
+
+void selection_request(QEditScreen *s)
+{
+    if (s->dpy.dpy_selection_request)
+        s->dpy.dpy_selection_request(s);
+}

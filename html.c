@@ -644,6 +644,70 @@ static void html_move_eol(EditState *s)
     html_move_bol_eol(s, -1);
 }
 
+/* mouse handling */
+
+typedef struct {
+    int yd;
+    int xd;
+    int dy_min;
+    int dx_min;
+    CSSBox *box;
+    CSSState props;
+    int x0;
+} MouseGotoContext;
+
+static int mouse_goto_func(void *opaque, CSSBox *box, CSSState *props,
+                           int x, int y)
+{
+    MouseGotoContext *m = opaque;
+    int dy, dx;
+
+    dy = seg_dist(m->yd, y, y + box->height);
+    if (dy < m->dy_min) {
+        m->dy_min = dy;
+        m->dx_min = 0x3fffffff;
+    }
+    if (dy == m->dy_min) {
+        dx = seg_dist(m->xd, x, x + box->width);
+        if (dx < m->dx_min) {
+            m->dx_min = dx;
+            m->box = box;
+            m->props = *props;
+            m->x0 = x;
+            /* fast exit test */
+            if (dy == 0 && dx == 0)
+                return -1;
+        }
+    }
+    return 0;
+}
+
+static void html_mouse_goto(EditState *s, int x, int y)
+{
+    HTMLState *hs = s->mode_data;
+    MouseGotoContext m1, *m = &m1;
+    int offset;
+
+    if (!hs->up_to_date)
+        return;
+
+    m->dx_min = 0x3fffffff;
+    m->dy_min = 0x3fffffff;
+    m->xd = x;
+    m->yd = y;
+    m->box = NULL;
+
+    css_box_iterate(&hs->css_ctx, hs->top_box, 
+                    s->x_disp[0], s->y_disp, m, mouse_goto_func);
+    if (m->box) {
+        offset = css_get_offset_pos(&hs->css_ctx, m->box, &m->props, 
+                                    x - m->x0, 0);
+        if (offset >= 0) {
+            s->offset = offset;
+        }
+    }
+}
+
 /* invalidate the html data if modification done (XXX: be more precise) */
 static void html_callback(EditBuffer *b,
                               void *opaque,
@@ -766,6 +830,7 @@ ModeDef html_mode = {
     move_eol: html_move_eol,
     scroll_up_down: html_scroll_up_down,
     write_char: text_write_char,
+    mouse_goto: html_mouse_goto,
 };
 
 static int html_init(void)

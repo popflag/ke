@@ -27,6 +27,7 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
+#include <X11/Xatom.h>
 #ifdef CONFIG_XFT
 #include <X11/extensions/Xrender.h>
 #include <X11/Xft/Xft.h>
@@ -43,6 +44,7 @@ static int xscreen;
 static Window window;
 static GC gc;
 static XWindowAttributes attr;
+static int event_mask;
 static XIM xim; /* X11 input method */
 static XIC xic; /* X11 input context */
 #ifdef CONFIG_XFT
@@ -179,8 +181,9 @@ static int term_init(QEditScreen *s, int w, int h)
 	if (xev.type == MapNotify && xev.xmap.event == window)
 	    break;
     }
-    XSelectInput(display, window, KeyPressMask
-		 | ButtonPressMask | ExposureMask | StructureNotifyMask);
+    event_mask = KeyPressMask | ButtonPressMask | ButtonReleaseMask | 
+        ButtonMotionMask | ExposureMask | StructureNotifyMask;
+    XSelectInput(display, window, event_mask);
 
     XGetWindowAttributes(display, window, &attr);
 
@@ -565,6 +568,124 @@ static void term_flush(QEditScreen *s)
 {
 }
 
+static void term_selection_activate(QEditScreen *s)
+{
+    /* own selection from now */
+    XSetSelectionOwner(display, XA_PRIMARY, window, CurrentTime);
+}
+
+static Bool test_event(Display *dpy, XEvent *ev, char *arg)
+{
+    return (ev->type == SelectionNotify);
+}
+
+/* request the selection from the GUI and put it in a new yank buffer
+   if needed */
+static void term_selection_request(QEditScreen *s)
+{
+    Window w;
+    Atom prop;
+    long nread, bytes_after;
+    unsigned char *data;
+    Atom actual_type;
+    int actual_fmt;
+    long nitems;
+    EditBuffer *b;
+    XEvent xev;
+
+    w = XGetSelectionOwner (display, XA_PRIMARY);
+    if (w == None || w == window)
+        return; /* qemacs can use its own selection */
+
+    /* use X11 selection (Will be pasted when receiving
+       SelectionNotify event) */
+    prop = XInternAtom (display, "VT_SELECTION", False);
+    XConvertSelection (display, XA_PRIMARY, XA_STRING,
+                       prop, window, CurrentTime);
+
+    /* XXX: add timeout too if the target application is not well
+       educated */
+    XIfEvent(display, &xev, test_event, NULL);
+    
+    w = xev.xselection.requestor;
+    prop = xev.xselection.property;
+    
+    /* copy GUI selection a new yank buffer */
+    b = new_yank_buffer();
+    
+    nread = 0;
+    for(;;) {
+        if ((XGetWindowProperty (display, w, prop,
+                                 nread/4, 4096, True,
+                                 AnyPropertyType, &actual_type, &actual_fmt,
+                                 &nitems, &bytes_after,
+                                 &data) != Success) ||
+            (actual_type != XA_STRING)) {
+            XFree (data);
+            break;
+        }
+        
+       eb_write(b, nread, data, nitems);
+       
+       nread += nitems;
+       XFree (data);
+       
+       if (bytes_after == 0)
+           break;
+   }
+}
+
+/* send qemacs selection to requestor */
+static void selection_send(XSelectionRequestEvent *rq)
+{
+    static Atom xa_targets = None;
+    QEmacsState *qs = &qe_state;
+    unsigned char *buf;
+    XEvent ev;
+    EditBuffer *b;
+
+    if (xa_targets == None)
+        xa_targets = XInternAtom (display, "TARGETS", False);
+   
+    ev.xselection.type      = SelectionNotify;
+    ev.xselection.property  = None;
+    ev.xselection.display   = rq->display;
+    ev.xselection.requestor = rq->requestor;
+    ev.xselection.selection = rq->selection;
+    ev.xselection.target	   = rq->target;
+    ev.xselection.time      = rq->time;
+
+    if (rq->target == xa_targets) {
+	unsigned int target_list[2];
+
+        /* indicate which are supported types */
+ 	target_list[0] = xa_targets;
+ 	target_list[1] = XA_STRING;
+
+ 	XChangeProperty (display, rq->requestor, rq->property,
+ 			 xa_targets, 8*sizeof(target_list[0]), PropModeReplace,
+ 			 (char *)target_list,
+			 sizeof(target_list)/sizeof(target_list[0]));
+    } else if (rq->target == XA_STRING) {
+        /* get qemacs yank buffer */
+       
+        b = qs->yank_buffers[qs->yank_current];
+        if (!b) 
+            return;
+        buf = malloc(b->total_size);
+        if (!buf)
+            return;
+        eb_read(b, 0, buf, b->total_size);
+       
+        XChangeProperty (display, rq->requestor, rq->property,
+                         XA_STRING, 8, PropModeReplace,
+                         buf, b->total_size);
+        free(buf);
+    }
+    ev.xselection.property = rq->property;
+    XSendEvent (display, rq->requestor, False, 0, &ev);
+}
+
 /* get_key returns an unicode key. Special codes are used for function
    keys */
 static int get_unicode_key(QEditScreen *s, QEPollData *pd, QEEvent *ev)
@@ -585,7 +706,6 @@ static int get_unicode_key(QEditScreen *s, QEPollData *pd, QEEvent *ev)
             return 0;
         }
         XNextEvent(display, &xev);
-
         switch(xev.type) {
         case ConfigureNotify:
             {
@@ -594,21 +714,56 @@ static int get_unicode_key(QEditScreen *s, QEPollData *pd, QEEvent *ev)
                 h = xev.xconfigure.height;
                 s->width = w;
                 s->height = h;
-                key = KEY_REFRESH;
-                goto the_end;
+                goto expose_event;
             }
         case Expose:
-            key = KEY_REFRESH;
-            goto the_end;
+        expose_event:
+            ev->expose_event.type = QE_EXPOSE_EVENT;
+            return 1;
             
         case ButtonPress:
-            if (xev.xbutton.button == Button1) {
-                printf("button %d %d\n", 
-                       xev.xbutton.x,
-                       xev.xbutton.y);
+        case ButtonRelease:
+            {
+                XButtonEvent *xe = (XButtonEvent *)&xev;
+                if (xev.type == ButtonPress)
+                    ev->button_event.type = QE_BUTTON_PRESS_EVENT;
+                else
+                    ev->button_event.type = QE_BUTTON_RELEASE_EVENT;
+                ev->button_event.x = xe->x;
+                ev->button_event.y = xe->y;
+                switch(xe->button) {
+                case Button1:
+                    ev->button_event.button = QE_BUTTON_LEFT;
+                    break;
+                case Button2:
+                    ev->button_event.button = QE_BUTTON_MIDDLE;
+                    break;
+                case Button3:
+                    ev->button_event.button = QE_BUTTON_RIGHT;
+                    break;
+                default:
+                    continue;
+                }
             }
+            return 1;
+        case MotionNotify:
+            {
+                XMotionEvent *xe = (XMotionEvent *)&xev;
+                ev->button_event.type = QE_MOTION_EVENT;
+                ev->button_event.x = xe->x;
+                ev->button_event.y = xe->y;
+            }
+            return 1;
+            /* selection handling */
+        case SelectionClear:
+            {
+                /* ask qemacs to stop visual notification of selection */
+                ev->type = QE_SELECTION_CLEAR_EVENT;
+            }
+            return 1;
+        case SelectionRequest:
+            selection_send((XSelectionRequestEvent *)&xev);
             break;
-
         case KeyPress:
 #ifdef X_HAVE_UTF8_STRING
             /* only present since XFree 4.0.2 */
@@ -633,10 +788,16 @@ static int get_unicode_key(QEditScreen *s, QEPollData *pd, QEEvent *ev)
             if (ctrl) {
                 switch(keysym) {
                 case XK_Right:
-                    key = KEY_ESC1('c');
+                    key = KEY_CTRL_RIGHT;
                     goto the_end;
                 case XK_Left:
-                    key = KEY_ESC1('d');
+                    key = KEY_CTRL_LEFT;
+                    goto the_end;
+                case XK_Home:
+                    key = KEY_CTRL_HOME;
+                    goto the_end;
+                case XK_End:
+                    key = KEY_CTRL_END;
                     goto the_end;
                 default:
                     if (len > 0) {
@@ -716,7 +877,8 @@ static int get_unicode_key(QEditScreen *s, QEPollData *pd, QEEvent *ev)
         }
     }
  the_end:
-    ev->key = key;
+    ev->key_event.type = QE_KEY_EVENT;
+    ev->key_event.key = key;
     return 1;
 }
 
@@ -734,6 +896,8 @@ static QEDisplay x11_dpy = {
     term_glyph_width,
     term_draw_text,
     term_set_clip,
+    term_selection_activate,
+    term_selection_request,
 };
 
 static CmdOptionDef cmd_options[] = {

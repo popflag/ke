@@ -1,6 +1,6 @@
 /*
  * Shell mode for QEmacs.
- * Copyright (c) 2001 Fabrice Bellard.
+ * Copyright (c) 2001, 2002 Fabrice Bellard.
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -492,8 +492,14 @@ static void shell_close(EditBuffer *b)
 
     if (s->pid != -1) {
         kill(s->pid, SIGINT);
-        /* XXX: do it better (handle blocking case without timeout) */
-        while (waitpid(s->pid, &status, 0) != 0);
+        /* wait first 100 ms */
+        usleep(100 * 1000);
+        if (waitpid(s->pid, &status, WNOHANG) != s->pid) {
+            /* if still not killed, then try harder (useful for
+               shells) */
+            kill(s->pid, SIGKILL);
+            while (waitpid(s->pid, &status, 0) != s->pid);
+        }
         s->pid = -1;
     }
     free(s);
@@ -561,9 +567,10 @@ EditBuffer *new_shell_buffer(const char *name,
     ShellState *s;
     EditBuffer *b, *b_color;
 
-    b = eb_new(name);
+    b = eb_new("", BF_SAVELOG);
     if (!b)
         return NULL;
+    set_buffer_name(b, name); /* ensure that the name is unique */
 
     s = malloc(sizeof(ShellState));
     if (!s) {
@@ -581,7 +588,7 @@ EditBuffer *new_shell_buffer(const char *name,
 
     /* add color buffer */
     if (is_shell) {
-        b_color = eb_new("");
+        b_color = eb_new("*color*", BF_SYSTEM);
         if (!b_color) {
             eb_free(b);
             free(s);
@@ -609,11 +616,6 @@ static void do_shell(EditState *e)
     char *argv[3];
     char *shell_path;
 
-    b = eb_find("*shell*");
-    if (b) {
-        switch_to_buffer(e, b);
-        return;
-    }
     /* find shell name */
     shell_path = getenv("SHELL");
     if (!shell_path)
@@ -625,6 +627,7 @@ static void do_shell(EditState *e)
     b = new_shell_buffer("*shell*", shell_path, argv, 1);
     if (!b)
         return;
+    
     switch_to_buffer(e, b);
     do_set_mode(e, &shell_mode, NULL);
 
@@ -896,7 +899,8 @@ static int shell_init(void)
     shell_mode.move_bol = shell_move_bol;
     shell_mode.move_eol = shell_move_eol;
     shell_mode.write_char =  shell_write_char;
-    
+    shell_mode.mode_flags |= MODEF_NOCMD;
+
     qe_register_mode(&shell_mode);
 
     /* commands and default keys */
