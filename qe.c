@@ -1600,6 +1600,23 @@ void do_goto_char(EditState *s, int pos)
     s->offset = eb_goto_char(s->b, pos);
 }
 
+void do_set_tab_width(EditState *s, int tab_width)
+{
+    if (tab_width > 1)
+        s->tab_size = tab_width;
+}
+
+void do_set_indent_width(EditState *s, int indent_width)
+{
+    if (indent_width > 1)
+        s->indent_size = indent_width;
+}
+
+void do_set_indent_tabs_mode(EditState *s, int mode)
+{
+    s->indent_tabs_mode = (mode != 0);
+}
+
 void do_quit(EditState *s);
 void do_load(EditState *s, const char *filename);
 void do_switch_to_buffer(EditState *s, const char *bufname);
@@ -1914,6 +1931,7 @@ void display_bol_bidir(DisplayState *s, DirType base, int embedding_level_max)
     s->nb_fragments = 0;
     s->word_index = 0;
     s->embedding_level_max = embedding_level_max;
+    s->last_word_space = 0;
 }
 
 void display_bol(DisplayState *s)
@@ -3843,8 +3861,9 @@ void do_completion(EditState *s)
     EditState *e;
     int w, h, h1, w1;
 
-    if (!completion_function)
+    if (!completion_function) {
         return;
+    }
 
     len = eb_get_str(s->b, input, sizeof(input));
     memset(&cs, 0, sizeof(cs));
@@ -3911,6 +3930,16 @@ void do_completion(EditState *s)
     }
  the_end:
     free_strings(&cs);
+}
+
+/* space does completion only if a completion method is defined */
+void do_completion_space(EditState *s)
+{
+    if (!completion_function) {
+        do_char(s, ' ');
+    } else {
+        do_completion(s);
+    }
 }
 
 /* scroll in completion popup */
@@ -4265,18 +4294,8 @@ static void kill_buffer_confirm_cb(void *opaque, char *reply)
 static void kill_buffer_noconfirm(EditBuffer *b)
 {
     QEmacsState *qs = &qe_state;
-    EditState *e, *e1;
+    EditState *e;
     EditBuffer *b1;
-    
-    /* now delete each window containing the buffer */
-    for(e = qs->first_window; e != NULL; e = e1) {
-        e1 = e->next_window;
-        if (e->b == b) {
-            /* WARNING: remove the window from qs->first_window
-               list */
-            do_delete_window(e, 0);
-        }
-    }
     
     /* find a new buffer to switch to */
     for(b1 = qs->first_buffer; b1 != NULL; b1 = b1->next) {
@@ -4383,8 +4402,15 @@ static void do_load1(EditState *s, const char *filename1, int kill_buffer)
        buffer data type */
     if (stat(filename, &st) < 0) {
         put_status(s, "(New file)");
+	/* Try to determine the desired mode based on the filename.
+	 * This avoids having to set c-mode for each new .c or .h file. */
+	buf[0] = '\0';
+	selected_mode = probe_mode(s, S_IFREG, buf, 0);
+        /* XXX: avoid loading file */
+	if (selected_mode)
+	    do_set_mode(s, selected_mode, NULL);
         return;
-    } else { 
+    } else {
         mode = st.st_mode;
         buf_size = 0;
         if (S_ISREG(mode)) {
@@ -4925,12 +4951,8 @@ static void isearch_key(void *opaque, int ch)
     default:
         if (KEY_SPECIAL(ch)) {
             /* exit search mode */
-            if (is->found_offset >= 0) {
-                s->b->mark = is->found_offset;
-            } else {
-                s->b->mark = is->start_offset;
-            }
-            put_status(s, "Marked");
+            s->b->mark = is->start_offset;
+            put_status(s, "Mark saved where search started");
             /* repost key */
             if (ch != KEY_RET)
                 unget_key(ch);

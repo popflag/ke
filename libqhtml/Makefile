@@ -7,7 +7,11 @@ LDFLAGS+= -p
 endif
 ifdef TARGET_ARCH_X86
 #CFLAGS+=-fomit-frame-pointer
+ifeq ($(GCC_MAJOR),2)
 CFLAGS+=-m386 -malign-functions=0
+else
+CFLAGS+=-march=i386 -falign-functions=0
+endif
 endif
 CFLAGS+=-I..
 
@@ -21,7 +25,7 @@ $(LIB): $(OBJS)
 	$(AR) rc $@ $(OBJS)
 
 clean:
-	rm -f *~ *.o *.a
+	rm -f *~ *.o *.a csstoqe html_style.c docbook_style.c
 
 #
 # build default style sheet file

@@ -187,8 +187,7 @@ QEFont *select_font(QEditScreen *s, int style, int size);
 void selection_activate(QEditScreen *s);
 void selection_request(QEditScreen *s);
 
-QEBitmap *bmp_alloc(QEditScreen *s, int width, int height, 
-                    QEBitmapFormat format, int flags);
+QEBitmap *bmp_alloc(QEditScreen *s, int width, int height, int flags);
 void bmp_free(QEditScreen *s, QEBitmap *b);
 void bmp_draw(QEditScreen *s, QEBitmap *b, 
               int dst_x, int dst_y, int dst_w, int dst_h, 

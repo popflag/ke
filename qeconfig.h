@@ -109,13 +109,21 @@ CmdDef basic_commands[] = {
     CMD0( KEY_CTRLXRET('l'), KEY_NONE, "toggle-line-numbers", do_line_numbers)
     CMD0( KEY_CTRLXRET('t'), KEY_NONE, "truncate-lines", do_line_truncate )
     CMD0( KEY_CTRLXRET('w'), KEY_NONE, "word-wrap", do_word_wrap)
+    
+    /* tab & indent */
+    CMD( KEY_NONE, KEY_NONE, "set-tab-width\0i{Tab width: }", do_set_tab_width)
+    CMD( KEY_NONE, KEY_NONE, "set-indent-width\0i{Indent width: }", 
+         do_set_indent_width)
+    CMD( KEY_NONE, KEY_NONE, "set-indent-tabs-mode\0i{Indent tabs mode (0 or 1): }",
+         do_set_indent_tabs_mode)
     CMD_DEF_END,
 };
 
 CmdDef minibuffer_commands[] = {
     CMD1( KEY_RET, KEY_NONE, "minibuffer-exit", do_minibuffer_exit, 0)
     CMD1( KEY_CTRL('g'), KEY_NONE, "minibuffer-abort", do_minibuffer_exit, 1)
-    CMD0( KEY_CTRL('i'), ' ', "minibuffer-complete", do_completion)
+    CMD0( KEY_CTRL('i'), KEY_NONE, "minibuffer-complete", do_completion)
+    CMD0( ' ', KEY_NONE, "minibuffer-complete-space", do_completion_space)
     CMD1( KEY_CTRL('p'), KEY_UP, "previous-history-element", do_history, -1 )
     CMD1( KEY_CTRL('n'), KEY_DOWN, "next-history-element", do_history, 1 )
     CMD_DEF_END,

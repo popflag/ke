@@ -31,7 +31,11 @@ LDFLAGS+= -p
 endif
 ifdef TARGET_ARCH_X86
 #CFLAGS+=-fomit-frame-pointer
+ifeq ($(GCC_MAJOR),2)
 CFLAGS+=-m386 -malign-functions=0
+else
+CFLAGS+=-march=i386 -falign-functions=0
+endif
 endif
 DEFINES=-DHAVE_QE_CONFIG_H
 
@@ -107,9 +111,8 @@ endif
 
 ifdef CONFIG_X11
 OBJS+= x11.o
-ifdef CONFIG_XFT
-DEFINES+= -DCONFIG_XFT
-LIBS+=-lXft
+ifdef CONFIG_XRENDER
+LIBS+=-lXrender
 endif
 ifdef CONFIG_XV
 LIBS+=-lXv

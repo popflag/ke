@@ -1,6 +1,6 @@
 <HTML>
 <HEAD>
-<!-- Created by texi2html 1.56k from qe-doc.texi on 1 February 2003 -->
+<!-- Created by texi2html 1.56k from qe-doc.texi on 21 April 2003 -->
 
 <TITLE>QEmacs Documentation</TITLE>
 </HEAD>
@@ -973,8 +973,9 @@ mode. It is activated by <SAMP>`M-x docbook-mode'</SAMP>.
 
 <P>
 When compiling qemacs with FFmpeg support (<A HREF="http://ffmpeg.org">http://ffmpeg.org</A>),
-images can be viewed. The current implementation is only handle pnm
-images. <KBD>C-x C-d</KBD> can be used to have an interactive file viewer.
+images can be viewed. The current implementation handles PNM, PAM, PNG,
+JPEG and GIF images (animated GIF images are handled as video
+data). <KBD>C-x C-d</KBD> can be used to have an interactive file viewer.
 
 
 <P>
@@ -985,11 +986,40 @@ Available commands:
 
 <DT><KBD>t</KBD>
 <DD>
-Rotate right image by 90 degrees.
+(<SAMP>`M-x image-rotate'</SAMP>) Rotate right image by 90 degrees.
 <DT><KBD>f</KBD>
 <DD>
-Toggle full screen mode
+(<SAMP>`M-x toggle-full-screen'</SAMP>) Toggle full screen mode
+<DT><KBD>c</KBD>
+<DD>
+(<SAMP>`M-x image-convert'</SAMP>) Change the pixel format of the image (press tab
+to have a complete list). The data loss implied by the pixel format
+change is displayed.
+<DT><KBD>b</KBD>
+<DD>
+(<SAMP>`M-x image-set-background-color'</SAMP>) Set the image background
+color. The background is only visible if the image contains transparent
+pixels. The <SAMP>`transparent'</SAMP> color displayed a <SAMP>`gimp'</SAMP> like grid.
 </DL>
+
+<P>
+Status information: 
+
+
+
+<UL>
+<LI>The image resolution is displayed as <SAMP>`NxM'</SAMP>.
+
+<LI>The FFmpeg pixel format is displayed.
+
+<LI><SAMP>`I'</SAMP> is displayed is the image is interleaved.
+
+<LI><SAMP>`T'</SAMP> is displayed if the image contains transparent
+
+pixels. <SAMP>`A'</SAMP> is displayed if the image contains semi-transparent
+pixels.
+
+</UL>
 
 
 
@@ -997,7 +1027,7 @@ Toggle full screen mode
 
 <P>
 When compiling qemacs with FFmpeg support (<A HREF="http://ffmpeg.org">http://ffmpeg.org</A>),
-video and audio files can be viewed. The X11 Xvideo extensions is used
+video and audio files can be viewed. The X11 Xvideo extension is used
 if available for faster YUV rendering. <KBD>C-x C-d</KBD> can be used to
 have an interactive file viewer.
 
@@ -1009,7 +1039,7 @@ same time.
 
 <P>
 No editing commands will be supported in that mode. Saving is
-desactivated.
+currently not possible.
 
 
 <P>
@@ -1025,7 +1055,13 @@ Available commands:
 Pause/Resume
 <DT><KBD>f</KBD>
 <DD>
-Toggle full screen mode
+(<SAMP>`M-x toggle-full-screen'</SAMP>) Toggle full screen mode
+<DT><KBD>v</KBD>
+<DD>
+(<SAMP>`M-x av-cycle-video'</SAMP>) Cycle through available video channels.
+<DT><KBD>a</KBD>
+<DD>
+(<SAMP>`M-x av-cycle-audio'</SAMP>) Cycle through available audio channels.
 </DL>
 
 
@@ -1199,7 +1235,7 @@ linked plugins.
 
 
 <P><HR><P>
-This document was generated on 1 February 2003 using
+This document was generated on 21 April 2003 using
 <A HREF="http://wwwinfo.cern.ch/dis/texi2html/">texi2html</A>&nbsp;1.56k.
 </BODY>
 </HTML>

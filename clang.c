@@ -251,6 +251,38 @@ enum {
     INDENT_FIND_EQ,
 };
 
+/* insert n spaces at *offset_ptr. Update offset_ptr to point just
+   after. Tabs are inserted if s->indent_tabs_mode is true. */
+static void insert_spaces(EditState *s, int *offset_ptr, int i)
+{
+    int offset, size;
+    char buf1[64];
+
+    offset = *offset_ptr;
+
+    /* insert tabs */
+    if (s->indent_tabs_mode) {
+        while (i >= s->tab_size) {
+            buf1[0] = '\t';
+            eb_insert(s->b, offset, buf1, 1);
+            offset++;
+            i -= s->tab_size;
+        }
+    }
+       
+    /* insert needed spaces */
+    while (i > 0) {
+        size = i;
+        if (size > sizeof(buf1))
+            size = sizeof(buf1);
+        memset(buf1, ' ', size);
+        eb_insert(s->b, offset, buf1, size);
+        i -= size;
+        offset += size;
+    }
+    *offset_ptr = offset;
+}
+
 static void do_c_indent(EditState *s)
 {
     int offset, offset1, offset2, offsetl, c, pos, size, line_num, col_num;
@@ -399,6 +431,16 @@ static void do_c_indent(EditState *s)
  end_parse:
     /* compute special cases which depend on the chars on the current line */
     len = get_colorized_line(s, buf, MAX_BUF_SIZE - 1, offset, line_num1);
+
+    if (stack_ptr == 0) {
+	if (!pos && lpos >= 0) {
+	    /* start of instruction already found */
+	    pos = lpos;
+	    if (!eoi_found)
+		pos += s->indent_size;
+	}
+    }
+
     for(i=0;i<len;i++) {
         c = buf[i]; 
         style = c >> STYLE_SHIFT;
@@ -438,18 +480,8 @@ static void do_c_indent(EditState *s)
             s->offset = offset;
     }
     /* insert needed spaces */
-    i = pos;
-    while (i > 0) {
-        size = i;
-        if (size > sizeof(buf1))
-            size = sizeof(buf1);
-        memset(buf1, ' ', size);
-        eb_insert(s->b, offset, buf1, size);
-        i -= size;
-        offset += size;
-    }
-
-    s->offset += pos;
+    insert_spaces(s, &offset, pos);
+    s->offset = offset;
 }
     
 void do_c_indent_region(EditState *s)

@@ -101,8 +101,11 @@ static int term_init(QEditScreen *s, int w, int h)
     tcsetattr (0, TCSANOW, &tty);
 
     /* test UTF8 support by looking at the cursor position (idea from
-       Ricardas Cepas <rch@pub.osf.lt>) */
-    printf ("\030\032" "\r\xEF\x81\x81" "\033[6n\033D");
+       Ricardas Cepas <rch@pub.osf.lt>). Since uClibc actually tests
+       to ensure that the format string is a valid multibyte sequence
+       in the current locale (ANSI/ISO C99), use a format specifer of
+       %s to avoid printf() failing with EILSEQ. */
+    printf ("%s", "\030\032" "\r\xEF\x81\x81" "\033[6n\033D");
     scanf ("\033[%u;%u", &y, &x);/* get cursor position */
     printf("\033[1F" "\033[%uX", (x-1)); /* go back; erase 1 or 3 char */
     s->charset = &charset_8859_1;
@@ -117,6 +120,11 @@ static int term_init(QEditScreen *s, int w, int h)
     sig.sa_flags = 0;
     sigaction(SIGWINCH, &sig, NULL);
     fcntl(0, F_SETFL, O_NONBLOCK);
+    /* If stdout is to a pty, make sure we aren't in nonblocking mode.
+     * Otherwise, the printf()s in term_flush() can fail with EAGAIN,
+     * causing repaint errors when running in an xterm or in a screen
+     * session. */
+    fcntl(1, F_SETFL, 0);
 
     set_read_handler(0, tty_read_handler, s);
 

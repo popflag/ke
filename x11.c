@@ -1404,13 +1404,14 @@ static int x11_bmp_alloc(QEditScreen *s, QEBitmap *b)
        performances */
     if (b->flags & QEBITMAP_FLAG_VIDEO) {
 #if defined(CONFIG_XV)
-        if (xv_port != 0 && b->format == s->video_format && xv_open_count == 0) {
-            if (shm_use) 
+        if (xv_port != 0 && xv_open_count == 0) {
+            if (shm_use)
                 xb->type = BMP_XVSHMIMAGE;
             else
                 xb->type = BMP_XVIMAGE;
+            b->format = s->video_format;
             xv_open_count++;
-        } else 
+        } else
 #endif
         {
             if (shm_use) 

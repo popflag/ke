@@ -195,8 +195,7 @@ void selection_request(QEditScreen *s)
         s->dpy.dpy_selection_request(s);
 }
 
-QEBitmap *bmp_alloc(QEditScreen *s, int width, int height, 
-                    QEBitmapFormat format, int flags)
+QEBitmap *bmp_alloc(QEditScreen *s, int width, int height, int flags)
 {
     QEBitmap *b;
 
@@ -207,7 +206,6 @@ QEBitmap *bmp_alloc(QEditScreen *s, int width, int height,
         return NULL;
     b->width = width;
     b->height = height;
-    b->format = format;
     b->flags = flags;
     if (s->dpy.dpy_bmp_alloc(s, b) < 0) {
         free(b);

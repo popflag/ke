@@ -653,6 +653,7 @@ typedef struct EditState {
     int line_numbers;
     int tab_size;
     int indent_size;
+    int indent_tabs_mode; /* if true, use tabs to indent */
     int interactive; /* true if interaction is done instead of editing
                         (e.g. for shell mode or HTML) */
     int force_highlight;  /* if true, force showing of cursor even if

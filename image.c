@@ -23,6 +23,8 @@ typedef struct ImageBuffer {
     int pix_fmt;
     int width;
     int height;
+    int interleaved; /* just an info to tell if the image is interleaved */
+    int alpha_info;  /* see FF_ALPHA_xxx constants */
     AVPicture pict; /* NOTE: data[] fields are temporary */
 } ImageBuffer;
 
@@ -32,6 +34,7 @@ typedef struct ImageState {
     int w, h; /* displayed size */
     int xfactor_num, xfactor_den;
     int yfactor_num, yfactor_den;
+    QEColor background_color; /* transparent to display tiles */
 } ImageState;
 
 extern EditBufferDataType image_data_type;
@@ -43,6 +46,9 @@ int qe_bitmap_format_to_pix_fmt(int format)
     switch(format) {
     case QEBITMAP_FORMAT_YUV420P:
         dst_pix_fmt = PIX_FMT_YUV420P;
+        break;
+    case QEBITMAP_FORMAT_RGB555:
+        dst_pix_fmt = PIX_FMT_RGB555;
         break;
     default:
     case QEBITMAP_FORMAT_RGB565:
@@ -100,13 +106,31 @@ void fill_border(EditState *s, int x, int y, int w, int h, int color)
                    color);
 }
 
+void draw_alpha_grid(EditState *s, int x1, int y1, int w, int h)
+{
+    int state, x, y;
+    unsigned int color;
+    
+    for(y = 0; y < h; y += 16) {
+        for(x = 0; x < w; x += 16) {
+            state = (x ^ y) & 16;
+            if (state)
+                color = QERGB(0x94, 0x94, 0x94);
+            else
+                color = QERGB(0x64, 0x64, 0x64);
+            fill_rectangle(s->screen, 
+                           x1 + x, y1 + y, 16, 16, color);
+        }
+    }
+}
 
+/* transp: 0x94 and 0x64, 16x16 grid */
 
 static void image_display(EditState *s)
 {
     ImageState *is = s->mode_data;
     int x, y;
-
+    
     if (s->display_invalid) {
         if (is->disp_bmp) {
             x = is->x + (s->width - is->w) / 2;
@@ -238,6 +262,7 @@ static ImageBuffer *image_allocate(int pix_fmt, int width, int height)
     ib = malloc(sizeof(ImageBuffer));
     if (!ib)
         return NULL;
+    memset(ib, 0, sizeof(ImageBuffer));
 
     size = avpicture_get_size(pix_fmt, width, height);
     if (size < 0)
@@ -272,6 +297,7 @@ static int read_image_cb(void *opaque, AVImageInfo *info)
     ib = image_allocate(info->pix_fmt, info->width, info->height);
     if (!ib)
         return AVERROR_NOMEM;
+    ib->interleaved = info->interleaved;
     b->data = ib;
     for(i=0;i<4;i++) {
         info->pict.linesize[i] = ib->pict.linesize[i];
@@ -292,17 +318,29 @@ static int image_buffer_load(EditBuffer *b, FILE *f)
     
     ret = av_read_image(pb, b->filename, NULL, read_image_cb, b);
     url_fclose(pb);
-    if (ret)
+    if (ret) {
         return -1;
-    else
+    } else {
+        ImageBuffer *ib = b->data;
+        ib->alpha_info = img_get_alpha_info(&ib->pict, ib->pix_fmt, 
+                                            ib->width, ib->height);
         return 0;
+    }
+}
+
+static void set_new_image(EditBuffer *b, ImageBuffer *ib)
+{
+    b->data = ib;
+    eb_invalidate_raw_data(b);
+    b->modified = 1;
 }
 
 static int image_buffer_save(EditBuffer *b, const char *filename)
 {
     ByteIOContext pb1, *pb = &pb1;
     ImageBuffer *ib = b->data;
-    int ret;
+    ImageBuffer *ib1 = NULL;
+    int ret, dst_pix_fmt, loss;
     AVImageFormat *fmt;
     AVImageInfo info;
     
@@ -311,10 +349,30 @@ static int image_buffer_save(EditBuffer *b, const char *filename)
     if (!fmt)
         return -1;
 
-    /* start loading the image */
+    /* find the best image format */
+    dst_pix_fmt = avcodec_find_best_pix_fmt(fmt->supported_pixel_formats, 
+                                            ib->pix_fmt, ib->alpha_info, &loss);
+    if (dst_pix_fmt < 0)
+        return -1;
+    /* convert to new format if needed */
+    if (dst_pix_fmt != ib->pix_fmt) {
+        ib1 = image_allocate(dst_pix_fmt, ib->width, ib->height);
+        if (!ib1)
+            return -1;
+        if (img_convert(&ib1->pict, ib1->pix_fmt,
+                        &ib->pict, ib->pix_fmt, ib->width, ib->height) < 0)
+            return -1;
+
+        set_new_image(b, ib1);
+        image_free(ib);
+        ib = ib1;
+    }
+
+    /* start saving the image */
     ret = url_fopen(pb, filename, URL_WRONLY);
     if (ret < 0)
         return -1;
+    memset(&info, 0, sizeof(AVImageInfo));
     info.pix_fmt = ib->pix_fmt;
     info.width = ib->width;
     info.height = ib->height;
@@ -322,7 +380,7 @@ static int image_buffer_save(EditBuffer *b, const char *filename)
     
     av_write_image(pb, fmt, &info);
     url_fclose(pb);
-
+    
     return 0;
 }
 
@@ -339,6 +397,7 @@ static void update_bmp(EditState *s)
     ImageBuffer *ib = s->b->data;
     QEPicture pict;
     AVPicture avpict;
+    ImageBuffer *ib1;
     int dst_pix_fmt;
     int i;
 
@@ -347,14 +406,58 @@ static void update_bmp(EditState *s)
         is->disp_bmp = NULL;
     }
 
+    /* combine with the appropriate background if alpha is present */
+    ib1 = NULL;
+    if (ib->alpha_info) {
+        int x, y, state, linesize;
+        unsigned int r, g, b, a, bg_r, bg_g, bg_b, v;
+        uint8_t *d, *d1;
+
+        ib1 = image_allocate(PIX_FMT_RGBA32, is->w, is->h);
+        if (!ib1)
+            goto next;
+        img_convert(&ib1->pict, ib1->pix_fmt,
+                    &ib->pict, ib->pix_fmt, ib->width, ib->height);
+        linesize = ib1->pict.linesize[0];
+        d1 = ib1->pict.data[0];
+        bg_r = (is->background_color >> 16) & 0xff;
+        bg_g = (is->background_color >> 8) & 0xff;
+        bg_b = (is->background_color) & 0xff;
+        for(y = 0; y < is->h; y++) {
+            d = d1;
+            for(x = 0; x < is->w; x++) {
+                if (is->background_color == 0) {
+                    state = (x ^ y) & 16;
+                    if (state) {
+                        bg_r = bg_g = bg_b = 0x94;
+                    } else {
+                        bg_r = bg_g = bg_b = 0x64;
+                    }
+                }
+                v = ((uint32_t *)d)[0];
+                a = (v >> 24) & 0xff;
+                r = (v >> 16) & 0xff;
+                g = (v >> 8) & 0xff;
+                b = (v) & 0xff;
+                r = (bg_r * (256 - a) + r * a) >> 8;
+                g = (bg_g * (256 - a) + g * a) >> 8;
+                b = (bg_b * (256 - a) + b * a) >> 8;
+                ((uint32_t *)d)[0] = (0xff << 24) | (r << 16) | (g << 8) | b;
+                d += 4;
+            }
+            d1 += linesize;
+        }
+        ib = ib1;
+    next: ;
+    }
+
     /* create the displayed bitmap and put the image in it */
-    is->disp_bmp = bmp_alloc(s->screen, is->w, is->h, 
-                             s->screen->bitmap_format, 0);
+    is->disp_bmp = bmp_alloc(s->screen, is->w, is->h, 0);
 
     bmp_lock(s->screen, is->disp_bmp, &pict, 
              0, 0, is->w, is->h);
     
-    for(i=0;i<3;i++) {
+    for(i=0;i<4;i++) {
         avpict.data[i] = pict.data[i];
         avpict.linesize[i] = pict.linesize[i];
     }
@@ -362,11 +465,17 @@ static void update_bmp(EditState *s)
 #if 0
     printf("dst=%s src=%s\n", 
            avcodec_get_pix_fmt_name(dst_pix_fmt),
-           avcodec_get_pix_fmt_name(is->img.pix_fmt));
-#endif           
-    img_convert(&avpict, dst_pix_fmt,
-                &ib->pict, ib->pix_fmt, ib->width, ib->height);
+           avcodec_get_pix_fmt_name(ib->pix_fmt));
+#endif
+    if (img_convert(&avpict, dst_pix_fmt,
+                    &ib->pict, ib->pix_fmt, ib->width, ib->height) < 0) {
+        printf("Cannot convert from %s to %s\n",
+               avcodec_get_pix_fmt_name(ib->pix_fmt),
+               avcodec_get_pix_fmt_name(dst_pix_fmt));
+    }
     bmp_unlock(s->screen, is->disp_bmp);
+    if (ib1)
+        image_free(ib1);
     edit_invalidate(s);
 }
 
@@ -381,6 +490,7 @@ static int image_mode_init(EditState *s, ModeSavedData *saved_data)
     is->xfactor_den = 1;
     is->yfactor_num = 1;
     is->yfactor_den = 1;
+    is->background_color = 0; /* display tiles */
 
     update_bmp(s);
 
@@ -483,6 +593,7 @@ static int img_rotate(AVPicture *dst,
 
     switch(pix_fmt) {
     case PIX_FMT_GRAY8:
+    case PIX_FMT_PAL8:
         bpp = 1;
         break;
     case PIX_FMT_RGB24:
@@ -505,6 +616,7 @@ static int img_rotate(AVPicture *dst,
         d = d1;
         
         switch(pix_fmt) {
+        case PIX_FMT_PAL8:
         case PIX_FMT_GRAY8:
             for(x=0;x<w;x++) {
                 d[0] = s[0];
@@ -536,29 +648,25 @@ static int img_rotate(AVPicture *dst,
         s1 += src->linesize[0];
         d1 -= bpp;
     }
+
+    if (pix_fmt == PIX_FMT_PAL8) {
+        /* copy palette */
+        memcpy(dst->data[1], src->data[1], 256 * sizeof(uint32_t));
+    }
     return 0;
 }
 
-static void set_new_image(EditBuffer *b, ImageBuffer *ib)
-{
-    b->data = ib;
-    eb_invalidate_raw_data(b);
-    b->modified = 1;
-}
-
-/* just to test the buffer system, we add that */
 static void image_rotate(EditState *e)
 {
     ImageState *is = e->mode_data;
     EditBuffer *b = e->b;
     ImageBuffer *ib = b->data;
-    int old_image_size, ret, w, h, pix_fmt;
+    int ret, w, h, pix_fmt;
     ImageBuffer *ib1;
 
     pix_fmt = ib->pix_fmt;
     w = ib->width;
     h = ib->height;
-    old_image_size = b->total_size;
     ib1 = image_allocate(pix_fmt, h, w);
     if (!ib1)
         return;
@@ -572,6 +680,7 @@ static void image_rotate(EditState *e)
                    avcodec_get_pix_fmt_name(pix_fmt));
         return;
     }
+    ib1->alpha_info = ib->alpha_info;
     set_new_image(b, ib1);
     image_free(ib);
     /* temporary */
@@ -581,21 +690,113 @@ static void image_rotate(EditState *e)
     update_bmp(e);
 }
 
+static void image_set_background_color(EditState *e, const char *color_str)
+{
+    ImageState *is = e->mode_data;
+
+    css_get_color(&is->background_color, color_str);
+    update_bmp(e);
+}
+
+static void image_convert(EditState *e, const char *pix_fmt_str)
+{
+    EditBuffer *b = e->b;
+    ImageBuffer *ib = b->data;
+    int ret, new_pix_fmt, i, loss;
+    ImageBuffer *ib1;
+    const char *name;
+    
+    for(i = 0; i < PIX_FMT_NB; i++) {
+        name = avcodec_get_pix_fmt_name(i);
+        if (!strcmp(pix_fmt_str, name))
+            goto found;
+    }
+    put_status(e, "Unknown pixel format");
+    return;
+ found:
+    new_pix_fmt = i;
+    ib1 = image_allocate(new_pix_fmt, ib->width, ib->height);
+    if (!ib1)
+        return;
+    ret = img_convert(&ib1->pict, ib1->pix_fmt, 
+                      &ib->pict, ib->pix_fmt, ib->width, ib->height);
+    if (ret < 0) {
+        /* remove temporary image */
+        image_free(ib1);
+        put_status(e, "Convertion from '%s' to '%s' not supported yet", 
+                   avcodec_get_pix_fmt_name(ib->pix_fmt),
+                   avcodec_get_pix_fmt_name(new_pix_fmt));
+        return;
+    } else {
+        char buf[128];
+        loss = avcodec_get_pix_fmt_loss(new_pix_fmt, ib->pix_fmt, ib->alpha_info);
+        if (loss != 0) {
+            buf[0] = '\0';
+            if (loss & FF_LOSS_RESOLUTION)
+                strcat(buf, " res");
+            if (loss & FF_LOSS_DEPTH)
+                strcat(buf, " depth");
+            if (loss & FF_LOSS_COLORSPACE)
+                strcat(buf, " colorspace");
+            if (loss & FF_LOSS_ALPHA)
+                strcat(buf, " alpha");
+            if (loss & FF_LOSS_COLORQUANT)
+                strcat(buf, " colorquant");
+            if (loss & FF_LOSS_CHROMA)
+                strcat(buf, " chroma");
+            put_status(e, "Warning: data loss:%s", buf);
+        }
+    }
+    ib1->alpha_info = img_get_alpha_info(&ib1->pict, ib1->pix_fmt, 
+                                        ib1->width, ib1->height);
+    set_new_image(b, ib1);
+    image_free(ib);
+    /* suppress that and use callback */
+    update_bmp(e);
+}
+
 void image_mode_line(EditState *s, char *buf, int buf_size)
 {
     char *q;
     EditBuffer *b = s->b;
     ImageBuffer *ib = b->data;
+    char alpha_mode;
     
     basic_mode_line(s, buf, buf_size, '-');
     q = buf + strlen(buf);
-    q += sprintf(q, "%dx%d %s", 
-                 ib->width, ib->height, avcodec_get_pix_fmt_name(ib->pix_fmt));
+    if (ib->alpha_info & FF_ALPHA_SEMI_TRANSP)
+        alpha_mode = 'A';
+    else if (ib->alpha_info & FF_ALPHA_TRANSP)
+        alpha_mode = 'T';
+    else
+        alpha_mode = ' ';
+
+    q += sprintf(q, "%dx%d %s %c%c", 
+                 ib->width, ib->height, 
+                 avcodec_get_pix_fmt_name(ib->pix_fmt),
+                 alpha_mode,
+                 ib->interleaved ? 'I' : ' ');
+}
+
+static void pixel_format_completion(StringArray *cs, const char *str)
+{
+    int len, i;
+    const char *name;
+    
+    len = strlen(str);
+    for(i = 0; i < PIX_FMT_NB; i++) {
+        name = avcodec_get_pix_fmt_name(i);
+        if (!strncmp(name, str, len))
+            add_string(cs, name);
+    }
 }
 
 /* specific image commands */
 static CmdDef image_commands[] = {
     CMD0( 't', KEY_NONE, "image-rotate", image_rotate)
+    CMD( 'c', KEY_NONE, "image-convert\0s{New pixel format: }[pixel_format]|pixel_format|", image_convert)
+    CMD( 'b', KEY_NONE, "image-set-background-color\0s{Background color (use 'transparent' for tiling): }", 
+         image_set_background_color)
 #if 0
     CMD0( 'n', KEY_NONE, "image-normal-size", image_normal_size)
     CMD1( '>', KEY_NONE, "image-double-size", image_mult_size, 100)
@@ -634,6 +835,7 @@ static int image_init(void)
     eb_register_data_type(&image_data_type);
     qe_register_mode(&image_mode);
     qe_register_cmd_table(image_commands, "image");
+    register_completion("pixel_format", pixel_format_completion);
     /* additionnal mode specific keys */
     qe_register_binding('f', "toggle-full-screen", "image");
     return 0;

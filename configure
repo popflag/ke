@@ -51,6 +51,7 @@ mpegaudio_hp="yes"
 tiny="no"
 x11="yes"
 xv="yes"
+xrender="no"
 png="yes"
 ffmpeg="no"
 html="yes"
@@ -130,6 +131,8 @@ for opt do
   ;;
   --disable-xv) xv="no"
   ;;
+  --disable-xrender) xrender="no"
+  ;;
   --disable-png) png="no"
   ;;
   --disable-html) html="no"
@@ -203,6 +206,22 @@ if test -z "$CFLAGS"; then
 fi
 
 
+# check gcc version
+cat > $TMPC <<EOF
+int main(void) {
+#if __GNUC__ > 3 || (__GNUC__ == 3 && __GNUC_MINOR__ >= 2)
+return 0;
+#else
+#error gcc < 3.2
+#endif
+}
+EOF
+
+gcc_major="2"
+if $cc -o $TMPO $TMPC 2> /dev/null ; then
+   gcc_major="3"
+fi
+
 if test x"$1" = x"-h" -o x"$1" = x"--help" ; then
 cat << EOF
 
@@ -216,6 +235,7 @@ echo "  --prefix=PREFIX          install in PREFIX [$prefix]"
 echo "  --enable-win32           enable win32 cross compile"
 echo "  --disable-x11            disable Xwindow support"
 echo "  --disable-xv             disable Xvideo extension support"
+echo "  --disable-xrender        disable Xrender extension support"
 echo "  --enable-tiny            build a very small version"
 echo "  --disable-html           disable graphical html support"
 echo "  --disable-png            disable png support"
@@ -240,7 +260,8 @@ echo "C compiler       $cc"
 echo "Tiny build       $tiny"
 echo "X11 support      $x11"
 echo "Xvideo support   $xv"
-echo "PNG support      $png"
+#echo "Xrender support  $xrender"
+echo "libpng support   $png"
 echo "Graphical HTML   $html"
 echo "Plugins support  $plugins"
 echo "FFMPEG support   $ffmpeg"
@@ -254,6 +275,7 @@ echo "prefix=$prefix" >> config.mak
 echo "#define CONFIG_QE_PREFIX \"$prefix\"" >> $TMPH
 echo "MAKE=$make" >> config.mak
 echo "CC=$cc" >> config.mak
+echo "GCC_MAJOR=$gcc_major" >> config.mak
 echo "HOST_CC=$host_cc" >> config.mak
 echo "AR=$ar" >> config.mak
 echo "STRIP=$strip -s -R .comment -R .note" >> config.mak
@@ -311,6 +333,11 @@ if test "$xv" = "yes" ; then
   echo "CONFIG_XV=yes" >> config.mak
 fi
 
+if test "$xrender" = "yes" ; then
+  echo "#define CONFIG_XRENDER 1" >> $TMPH
+  echo "CONFIG_XRENDER=yes" >> config.mak
+fi
+
 if test "$tiny" = "yes" ; then
   echo "#define CONFIG_TINY 1" >> $TMPH
   echo "CONFIG_TINY=yes" >> config.mak
@@ -358,4 +385,4 @@ else
 	echo "config.h is unchanged"
 fi
 
-rm -f $TMPH
+rm -f $TMPO $TMPC $TMPE $TMPS $TMPH

@@ -58,12 +58,14 @@ typedef struct VideoState {
     int paused;
     AVFormatContext *ic;
     
+    int audio_stream;
     AVStream *audio_st;
     PacketQueue audioq;
     AVFormatContext *audio_out;
     int16_t sample_array[SAMPLE_ARRAY_SIZE];
     int sample_array_index;
     
+    int video_stream;
     AVStream *video_st;
     PacketQueue videoq;
 
@@ -110,6 +112,7 @@ static int video_mode_probe(ModeProbeData *pd)
 /* packet queue handling */
 static void packet_queue_init(PacketQueue *q)
 {
+    memset(q, 0, sizeof(PacketQueue));
     pthread_mutex_init(&q->mutex, NULL);
     pthread_cond_init(&q->cond, NULL);
 }
@@ -366,17 +369,26 @@ static void alloc_picture(void *opaque)
         break;
     }
 
+ retry:
     if (is_yuv) {
         vp->bmp = bmp_alloc(s->screen, 
                             is->video_st->codec.width,
                             is->video_st->codec.height,
-                            s->screen->video_format, 
                             QEBITMAP_FLAG_VIDEO);
+        /* currently we cannot resize, so we fallback to standard if
+           no exact size */
+        if (vp->bmp->width != is->video_st->codec.width ||
+            vp->bmp->height != is->video_st->codec.height) {
+            is_yuv = 0;
+            if (vp->bmp)
+                bmp_free(s->screen, vp->bmp);
+            vp->bmp = NULL;
+            goto retry;
+        }
     } else {
         vp->bmp = bmp_alloc(s->screen, 
                             is->video_st->codec.width,
                             is->video_st->codec.height,
-                            s->screen->bitmap_format, 
                             0);
     }
     vp->width = is->video_st->codec.width;
@@ -399,12 +411,12 @@ static int output_picture(VideoState *is, AVPicture *src_pict)
     /* wait until we have space to put a new picture */
     pthread_mutex_lock(&is->pictq_mutex);
     while (is->pictq_size >= VIDEO_PICTURE_QUEUE_SIZE &&
-           !is->abort_request) {
+           !is->videoq.abort_request) {
         pthread_cond_wait(&is->pictq_cond, &is->pictq_mutex);
     }
     pthread_mutex_unlock(&is->pictq_mutex);
     
-    if (is->abort_request)
+    if (is->videoq.abort_request)
         return -1;
 
     vp = &is->pictq[is->pictq_windex];
@@ -422,12 +434,12 @@ static int output_picture(VideoState *is, AVPicture *src_pict)
 
         /* wait until the picture is allocated */
         pthread_mutex_lock(&is->pictq_mutex);
-        while (!vp->allocated && !is->abort_request) {
+        while (!vp->allocated && !is->videoq.abort_request) {
             pthread_cond_wait(&is->pictq_cond, &is->pictq_mutex);
         }
         pthread_mutex_unlock(&is->pictq_mutex);
 
-        if (is->abort_request)
+        if (is->videoq.abort_request)
             return -1;
     }
 
@@ -447,7 +459,8 @@ static int output_picture(VideoState *is, AVPicture *src_pict)
         bmp_unlock(s->screen, vp->bmp);
 
         /* compute delay for the next frame */
-        vp->delay =  (1000 * FRAME_RATE_BASE) / is->video_st->codec.frame_rate;
+        vp->delay =  (1000 * is->video_st->codec.frame_rate_base) / 
+            is->video_st->codec.frame_rate;
         /* XXX: just fixes .asf! */
         if (vp->delay > 40)
             vp->delay = 40;
@@ -476,7 +489,6 @@ static void *video_thread(void *arg)
         }
         if (packet_queue_get(&is->videoq, pkt, 1) < 0)
             break;
-        
         ptr = pkt->data;
         if (is->video_st->codec.codec_id == CODEC_ID_RAWVIDEO) {
             avpicture_fill(&pict, ptr, 
@@ -532,7 +544,7 @@ static void output_audio(VideoState *is, short *samples, int samples_size)
     }
 
     is->audio_out->oformat->write_packet(is->audio_out, 0, 
-                                         (UINT8 *)samples, samples_size, 0);
+                                         (uint8_t *)samples, samples_size, 0);
 }
 
 static void *audio_thread(void *arg)
@@ -567,17 +579,125 @@ static void *audio_thread(void *arg)
     return NULL;
 }
 
+/* open a given stream. Return 0 if OK */
+static int stream_open(EditState *s, int stream_index)
+{
+    VideoState *is = s->mode_data;
+    AVFormatContext *ic = is->ic;
+    AVCodecContext *enc;
+    AVCodec *codec;
+    AVStream *st;
+
+    if (stream_index < 0 || stream_index >= ic->nb_streams)
+        return -1;
+    enc = &ic->streams[stream_index]->codec;
+    
+
+    /* prepare audio output */
+    if (enc->codec_type == CODEC_TYPE_AUDIO) {
+        is->audio_out = av_mallocz(sizeof(AVFormatContext));
+        is->audio_out->oformat = guess_format("audio_device", NULL, NULL);
+        st = av_new_stream(is->audio_out, 0);
+        st->codec.codec_type = CODEC_TYPE_AUDIO;
+        st->codec.codec_id = is->audio_out->oformat->audio_codec;
+        st->codec.sample_rate = enc->sample_rate;
+        st->codec.channels = enc->channels;
+        av_set_parameters(is->audio_out, NULL);
+        /* cannot open audio: return error */
+        if (av_write_header(is->audio_out) != 0)
+            return -1;
+    }
+
+    codec = avcodec_find_decoder(enc->codec_id);
+    if (!codec ||
+        avcodec_open(enc, codec) < 0)
+        return -1;
+        switch(enc->codec_type) {
+    case CODEC_TYPE_AUDIO:
+        is->audio_stream = stream_index;
+        is->audio_st = ic->streams[stream_index];
+
+        packet_queue_init(&is->audioq);
+        pthread_create(&is->audio_tid, NULL, audio_thread, is);
+        break;
+    case CODEC_TYPE_VIDEO:
+        is->video_stream = stream_index;
+        is->video_st = ic->streams[stream_index];
+
+        packet_queue_init(&is->videoq);
+        pthread_create(&is->video_tid, NULL, video_thread, is);
+        break;
+    default:
+        break;
+    }
+    return 0;
+}
+
+static void stream_close(EditState *s, int stream_index)
+{
+    VideoState *is = s->mode_data;
+    AVFormatContext *ic = is->ic;
+    AVCodecContext *enc;
+    
+    enc = &ic->streams[stream_index]->codec;
+
+    switch(enc->codec_type) {
+    case CODEC_TYPE_AUDIO:
+        packet_queue_abort(&is->audioq);
+        pthread_join(is->audio_tid, NULL);
+
+        packet_queue_end(&is->audioq);
+
+        av_write_trailer(is->audio_out);
+        av_freep(&is->audio_out);
+        
+        break;
+    case CODEC_TYPE_VIDEO:
+        packet_queue_abort(&is->videoq);
+
+        /* note: we also signal this mutex to make sure we deblock the
+           video thread in all cases */
+        pthread_mutex_lock(&is->pictq_mutex);
+        pthread_cond_signal(&is->pictq_cond);
+        pthread_mutex_unlock(&is->pictq_mutex);
+
+        pthread_join(is->video_tid, NULL);
+
+        packet_queue_end(&is->videoq);
+        break;
+    default:
+        break;
+    }
+
+    avcodec_close(enc);
+    switch(enc->codec_type) {
+    case CODEC_TYPE_AUDIO:
+        is->audio_st = NULL;
+        is->audio_stream = -1;
+        break;
+    case CODEC_TYPE_VIDEO:
+        is->video_st = NULL;
+        is->video_stream = -1;
+        break;
+    default:
+        break;
+    }
+}
+
+
 /* this thread gets the stream from the disk or the network */
 static void *decode_thread(void *arg)
 {
     EditState *s = arg;
     VideoState *is = s->mode_data;
     AVFormatContext *ic;
-    int err, i, video_stream, audio_stream, ret;
+    int err, i, ret, video_index, audio_index;
     AVPacket pkt1, *pkt = &pkt1;
 
-    video_stream = -1;
-    audio_stream = -1;
+    video_index = -1;
+    audio_index = -1;
+    is->video_stream = -1;
+    is->audio_stream = -1;
 
     err = av_open_input_file(&ic, s->b->filename, NULL, 0, NULL);
     if (err < 0)
@@ -591,12 +711,12 @@ static void *decode_thread(void *arg)
         AVCodecContext *enc = &ic->streams[i]->codec;
         switch(enc->codec_type) {
         case CODEC_TYPE_AUDIO:
-            if (audio_stream < 0)
-                audio_stream = i;
+            if (audio_index < 0)
+                audio_index = i;
             break;
         case CODEC_TYPE_VIDEO:
-            if (video_stream < 0)
-                video_stream = i;
+            if (video_index < 0)
+                video_index = i;
             break;
         default:
             break;
@@ -606,53 +726,17 @@ static void *decode_thread(void *arg)
     dump_format(ic, 0, s->b->filename, 0);
 #endif
     
-    if (video_stream < 0 && audio_stream < 0) {
+    /* open the streams */
+    if (audio_index >= 0) {
+        stream_open(s, audio_index);
+    }
+
+    if (video_index >= 0) {
+        stream_open(s, video_index);
+    }
+
+    if (is->video_stream < 0 && is->audio_stream < 0) {
         goto fail;
-    }
-
-    /* open the codecs */
-    for(i = 0; i < ic->nb_streams; i++) {
-        AVCodecContext *enc = &ic->streams[i]->codec;
-        AVCodec *codec;
-        if (i == audio_stream || i == video_stream) {
-            codec = avcodec_find_decoder(enc->codec_id);
-            if (!codec ||
-                avcodec_open(enc, codec) < 0) {
-                if (i == audio_stream)
-                    audio_stream = -1;
-                if (i == video_stream)
-                    video_stream = -1;
-            }
-        }
-    }
-    
-    if (video_stream < 0 && audio_stream < 0) {
-        goto fail;
-    }
-
-    if (audio_stream >= 0) {
-        AVStream *st;
-
-        is->audio_st = ic->streams[audio_stream];
-
-        /* prepare audio output */
-        is->audio_out = av_mallocz(sizeof(AVFormatContext));
-        is->audio_out->oformat = guess_format("audio_device", NULL, NULL);
-        st = av_new_stream(is->audio_out, 0);
-        st->codec.codec_type = CODEC_TYPE_AUDIO;
-        st->codec.codec_id = is->audio_out->oformat->audio_codec;
-        st->codec.sample_rate = is->audio_st->codec.sample_rate;
-        st->codec.channels = is->audio_st->codec.channels;
-        av_set_parameters(is->audio_out, NULL);
-        av_write_header(is->audio_out);
-
-        packet_queue_init(&is->audioq);
-        pthread_create(&is->audio_tid, NULL, audio_thread, is);
-    }
-    if (video_stream >= 0) {
-        is->video_st = ic->streams[video_stream];
-        packet_queue_init(&is->videoq);
-        pthread_create(&is->video_tid, NULL, video_thread, is);
     }
 
     for(;;) {
@@ -672,9 +756,9 @@ static void *decode_thread(void *arg)
         if (ret < 0) {
             break;
         }
-        if (pkt->stream_index == audio_stream) {
+        if (pkt->stream_index == is->audio_stream) {
             packet_queue_put(&is->audioq, pkt);
-        } else if (pkt->stream_index == video_stream) {
+        } else if (pkt->stream_index == is->video_stream) {
             packet_queue_put(&is->videoq, pkt);
         } else {
             av_free_packet(pkt);
@@ -685,41 +769,13 @@ static void *decode_thread(void *arg)
         usleep(10000);
     }
 
-    if (audio_stream >= 0) {
-        packet_queue_abort(&is->audioq);
-        pthread_join(is->audio_tid, NULL);
-
-        packet_queue_end(&is->audioq);
-
-        if (is->audio_out) {
-            av_write_trailer(is->audio_out);
-            av_freep(&is->audio_out);
-        }
-    }
-
-    if (video_stream >= 0) {
-        packet_queue_abort(&is->videoq);
-
-        /* note: we also signal this mutex to make sure we deblock the
-           video thread in all cases */
-        pthread_mutex_lock(&is->pictq_mutex);
-        pthread_cond_signal(&is->pictq_cond);
-        pthread_mutex_unlock(&is->pictq_mutex);
-
-        pthread_join(is->video_tid, NULL);
-
-        packet_queue_end(&is->videoq);
-    }
-
  fail:
-    /* close each codec */
-    for(i = 0; i < ic->nb_streams; i++) {
-        AVCodecContext *enc = &ic->streams[i]->codec;
-        if (i == audio_stream || i == video_stream) {
-            avcodec_close(enc);
-        }
-    }
-    
+    /* close each stream */
+    if (is->audio_stream >= 0)
+        stream_close(s, is->audio_stream);
+    if (is->video_stream >= 0)
+        stream_close(s, is->video_stream);
+
     av_close_input_file(is->ic);
     is->ic = NULL; /* safety */
     return NULL;
@@ -793,6 +849,18 @@ static void video_mode_close(EditState *s)
     }
 }
 
+char *get_stream_id(AVFormatContext *ic, AVStream *st, char *buf, int buf_size)
+{
+    int flags;
+    flags = ic->iformat->flags;
+    if (flags & AVFMT_SHOW_IDS) {
+        snprintf(buf, buf_size, "%d/0x%x", st->index, st->id);
+    } else {
+        snprintf(buf, buf_size, "%d", st->index);
+    }
+    return buf;
+}
+
 static void video_mode_line(EditState *s, char *buf, int buf_size)
 {
     char *q;
@@ -800,6 +868,7 @@ static void video_mode_line(EditState *s, char *buf, int buf_size)
     VideoState *is = s->mode_data;
     AVCodec *codec;
     AVCodecContext *dec;
+    char buf1[32];
 
     basic_mode_line(s, buf, buf_size, '-');
     q = buf + strlen(buf);
@@ -816,9 +885,10 @@ static void video_mode_line(EditState *s, char *buf, int buf_size)
         codec = dec->codec;
         if (codec)
             name = codec->name;
-        q += sprintf(q, "--%s[%dx%d:%0.2ffps]", 
-                     name, dec->width, dec->height, 
-                     (float)dec->frame_rate / FRAME_RATE_BASE);
+        q += sprintf(q, "--%s/%s[%dx%d@%0.2ffps]", 
+                     name, get_stream_id(is->ic, is->video_st, buf1, sizeof(buf1)),
+                     dec->width, dec->height, 
+                     (float)dec->frame_rate / dec->frame_rate_base);
     }
     if (is->audio_st) {
         name = "???";
@@ -826,15 +896,55 @@ static void video_mode_line(EditState *s, char *buf, int buf_size)
         codec = dec->codec;
         if (codec)
             name = codec->name;
-        q += sprintf(q, "--%s[%dHz:%dch]", 
-                     name, 
+        q += sprintf(q, "--%s/%s[%dHz:%dch]", 
+                     name, get_stream_id(is->ic, is->audio_st, buf1, sizeof(buf1)),
                      dec->sample_rate, dec->channels);
     }
+}
+
+static void av_cycle_stream(EditState *s, int codec_type)
+{
+    VideoState *is = s->mode_data;
+    AVFormatContext *ic = is->ic;
+    int start_index, stream_index;
+    AVStream *st;
+    char buf[32];
+
+    if (codec_type == CODEC_TYPE_VIDEO)
+        start_index = is->video_stream;
+    else
+        start_index = is->audio_stream;
+    if (start_index < 0) {
+        put_status(s, "No %s stream to cycle", 
+                   (codec_type == CODEC_TYPE_VIDEO) ? "video" : "audio");
+        return;
+    }
+
+    stream_index = start_index;
+    for(;;) {
+        if (++stream_index >= ic->nb_streams)
+            stream_index = 0;
+        if (stream_index == start_index) {
+            put_status(s, "Only one %s stream", 
+                       (codec_type == CODEC_TYPE_VIDEO) ? "video" : "audio");
+            return;
+        }
+        st = ic->streams[stream_index];
+        if (st->codec.codec_type == codec_type)
+            break;
+    }
+    put_status(s, "Switching to %s stream %s", 
+               (codec_type == CODEC_TYPE_VIDEO) ? "video" : "audio",
+               get_stream_id(ic, st, buf, sizeof(buf)));
+    stream_close(s, start_index);
+    stream_open(s, stream_index);
 }
 
 /* specific image commands */
 static CmdDef video_commands[] = {
     CMD0( ' ', 'p', "av-pause", video_pause)
+    CMD1( 'v', KEY_NONE, "av-cycle-video", av_cycle_stream, CODEC_TYPE_VIDEO)
+    CMD1( 'a', KEY_NONE, "av-cycle-audio", av_cycle_stream, CODEC_TYPE_AUDIO)
     CMD_DEF_END,
 };
 

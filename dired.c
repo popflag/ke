@@ -220,7 +220,7 @@ static void dired_select(EditState *s)
 static void open_new_file(EditState *s)
 {
     EditBuffer *b;
-    EditState *e;
+    EditState *e, *e1;
     char filename[1024];
 
     e = find_window_right(s);
@@ -230,7 +230,14 @@ static void open_new_file(EditState *s)
     b = e->b;
     if ((b->flags & BF_PREVIEW) && !b->modified) {
         switch_to_buffer(e, NULL);
-        eb_free(b);
+        /* Before freeing buffer, make sure it isn't used by another window.
+         * This could happen if we split the view window and continue browsing. */
+        for(e1 = qe_state.first_window; e1 != NULL; e1 = e1->next_window) {
+            if (e1 != s && e1->b == b)
+                break;
+        }
+        if (!e1)
+            eb_free(b);
     }
 
     get_dired_filename(s, filename, sizeof(filename), 

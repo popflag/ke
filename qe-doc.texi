@@ -690,22 +690,46 @@ mode. It is activated by @samp{M-x docbook-mode}.
 @section Image mode
 
 When compiling qemacs with FFmpeg support (@url{http://ffmpeg.org}),
-images can be viewed. The current implementation is only handle pnm
-images. @kbd{C-x C-d} can be used to have an interactive file viewer.
+images can be viewed. The current implementation handles PNM, PAM, PNG,
+JPEG and GIF images (animated GIF images are handled as video
+data). @kbd{C-x C-d} can be used to have an interactive file viewer.
 
 Available commands:
 
 @table @kbd
 @item t 
-Rotate right image by 90 degrees.
+(@samp{M-x image-rotate}) Rotate right image by 90 degrees.
 @item f
-Toggle full screen mode
+(@samp{M-x toggle-full-screen}) Toggle full screen mode
+@item c
+(@samp{M-x image-convert}) Change the pixel format of the image (press tab
+to have a complete list). The data loss implied by the pixel format
+change is displayed.
+@item b
+(@samp{M-x image-set-background-color}) Set the image background
+color. The background is only visible if the image contains transparent
+pixels. The @samp{transparent} color displayed a @samp{gimp} like grid.
 @end table
+
+Status information: 
+
+@itemize
+@item The image resolution is displayed as @samp{NxM}.
+
+@item The FFmpeg pixel format is displayed.
+
+@item @samp{I} is displayed is the image is interleaved.
+
+@item @samp{T} is displayed if the image contains transparent
+pixels. @samp{A} is displayed if the image contains semi-transparent
+pixels.
+
+@end itemize
 
 @section Audio/Video mode
 
 When compiling qemacs with FFmpeg support (@url{http://ffmpeg.org}),
-video and audio files can be viewed. The X11 Xvideo extensions is used
+video and audio files can be viewed. The X11 Xvideo extension is used
 if available for faster YUV rendering. @kbd{C-x C-d} can be used to
 have an interactive file viewer.
 
@@ -713,7 +737,7 @@ Audio only files are also rendered. The waveform is displayed at the
 same time.
 
 No editing commands will be supported in that mode. Saving is
-desactivated.
+currently not possible.
 
 Available commands:
 
@@ -722,7 +746,11 @@ Available commands:
 @item p
 Pause/Resume
 @item f
-Toggle full screen mode
+(@samp{M-x toggle-full-screen}) Toggle full screen mode
+@item v
+(@samp{M-x av-cycle-video}) Cycle through available video channels.
+@item a
+(@samp{M-x av-cycle-audio}) Cycle through available audio channels.
 @end table
 
 @node fonts
