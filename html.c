@@ -35,12 +35,14 @@ typedef struct HTMLState {
     int total_width;  /* document size */
     int total_height;
     int last_width, last_ydisp, last_xdisp;
+    QECharset *last_charset;
     CSSRect invalid_rect; /* this rectangle should be redrawn */
     int up_to_date;    /* true if css representation is synced with
                           buffer content */
+    int parse_flags;   /* can contain XML_HTML and XML_IGNORE_CASE */
 } HTMLState;
 
-extern const char qe_default_style_sheet[];
+extern const char html_style[];
 
 /* recompute cursor offset so that it is visible (find closest box) */
 typedef struct {
@@ -88,26 +90,22 @@ static void recompute_offset(EditState *s)
     data.wanted_offset = s->offset;
     data.closest_offset = 0;
     data.dmin = MAXINT;
-    css_box_iterate(hs->css_ctx, hs->top_box, 0, 0,
+    css_box_iterate(hs->css_ctx, hs->top_box,
                     &data, recompute_offset_func);
     s->offset = data.closest_offset;
 }
 
 /* output error message in error buffer */
-/* XXX: improve */
-void html_error(int line_num, const char *fmt, va_list ap)
+void css_error(const char *filename, int line_num, const char *msg)
 {
     EditBuffer *b;
-    char buf[1024];
     
     b = eb_find(HTML_ERROR_BUFFER);
     if (!b)
         b = eb_new(HTML_ERROR_BUFFER, BF_READONLY);
     if (!b)
         return;
-    eb_printf(b, "xml:%d: ", line_num);
-    vsnprintf(buf, sizeof(buf), fmt, ap);
-    eb_printf(b, "%s\n", buf);
+    eb_printf(b, "%s:%d: %s\n", basename(filename), line_num, msg);
 }
 
 
@@ -156,6 +154,10 @@ static void html_display(EditState *s)
         hs->last_width = s->width;
         hs->up_to_date = 0;
     }
+    if (s->b->charset != hs->last_charset) {
+        hs->last_charset = s->b->charset;
+        hs->up_to_date = 0;
+    }
 
     /* reparse & layout if needed */
     if (!hs->up_to_date) {
@@ -189,9 +191,15 @@ static void html_display(EditState *s)
         hs->css_ctx->style_sheet = css_new_style_sheet();
         css_merge_style_sheet(hs->css_ctx->style_sheet, hs->default_style_sheet);
 
+        /* default colors */
+        hs->css_ctx->selection_bgcolor = qe_styles[QE_STYLE_SELECTION].bg_color;
+        hs->css_ctx->selection_fgcolor = qe_styles[QE_STYLE_SELECTION].fg_color;
+        hs->css_ctx->default_bgcolor = qe_styles[QE_STYLE_CSS_DEFAULT].bg_color;
+
         timer_start();
         hs->top_box = xml_parse_buffer(s->b, 0, s->b->total_size, 
-                                       hs->css_ctx->style_sheet, XML_HTML,
+                                       hs->css_ctx->style_sheet, 
+                                       hs->parse_flags,
                                        html_test_abort, NULL);
         timer_stop("xml_parse_buffer");
         if (!hs->top_box)
@@ -227,8 +235,7 @@ static void html_display(EditState *s)
         timer_start();
         cursor_found = css_get_cursor_pos(hs->css_ctx, hs->top_box, 
                                           NULL, NULL, NULL,
-                                          &cursor_pos, &dirc, s->offset, 
-                                          0, 0);
+                                          &cursor_pos, &dirc, s->offset);
         timer_stop("css_get_cursor_pos");
         //        printf("cursor_found=%d offset=%d\n", cursor_found, s->offset);
         if (!cursor_found) {
@@ -258,7 +265,7 @@ static void html_display(EditState *s)
 
         
         /* selection handling */
-        if (qe_state.colorize_selection) {
+        if (s->show_selection) {
             sel_start = s->b->mark;
             sel_end = s->offset;
             /* sort selection */
@@ -409,7 +416,7 @@ static void html_scroll_up_down(EditState *s, int dir)
     m->offset_found = s->offset; /* default offset */
     m->y_disp = s->y_disp;
     m->height = s->height;
-    css_box_iterate(hs->css_ctx, hs->top_box, 0, 0, m, scroll_func);
+    css_box_iterate(hs->css_ctx, hs->top_box, m, scroll_func);
     s->offset = m->offset_found;
 }
 
@@ -497,8 +504,7 @@ static void html_move_up_down1(EditState *s, int dir, int xtarget)
 
     /* get the cursor position in the current chunk */
     if (!css_get_cursor_pos(hs->css_ctx, hs->top_box, NULL, NULL, NULL,
-                            &cursor_pos, &dirc, s->offset,
-                            0, 0))
+                            &cursor_pos, &dirc, s->offset))
         return;
 
     /* compute the position to which we would like to go */
@@ -524,7 +530,7 @@ static void html_move_up_down1(EditState *s, int dir, int xtarget)
     m->box = NULL;
     m->xdbase = 0;
     
-    css_box_iterate(hs->css_ctx, hs->top_box, 0, 0, m, up_down_func);
+    css_box_iterate(hs->css_ctx, hs->top_box, m, up_down_func);
     
     /* if no box found, then compose the next text chunk */
     if (m->box) {
@@ -598,8 +604,7 @@ static void html_move_left_right_visual(EditState *s, int dir)
     /* get the cursor position. If not found, do nothing */
     if (!css_get_cursor_pos(hs->css_ctx, hs->top_box, 
                             &box, &x0, NULL, 
-                            &cursor_pos, &dirc, s->offset,
-                            0, 0))
+                            &cursor_pos, &dirc, s->offset))
         return;
 
     offset = css_get_offset_pos(hs->css_ctx, 
@@ -620,7 +625,7 @@ static void html_move_left_right_visual(EditState *s, int dir)
         m->xdmin = MAXINT;
         m->box = NULL;
         
-        css_box_iterate(hs->css_ctx, hs->top_box, 0, 0, m, left_right_func);
+        css_box_iterate(hs->css_ctx, hs->top_box, m, left_right_func);
         if (!m->box) {
             /* no box found : go up or down */
             html_move_up_down1(s, dir, -dir * (MAXINT / 2));
@@ -648,8 +653,7 @@ static void html_move_bol_eol(EditState *s, int dir)
     /* get the cursor position. If not found, do nothing */
     if (!css_get_cursor_pos(hs->css_ctx, hs->top_box, 
                             &box, &x0, NULL, 
-                            &cursor_pos, &dirc, s->offset,
-                            0, 0))
+                            &cursor_pos, &dirc, s->offset))
         return;
 
     /* find the box closest to x */
@@ -661,7 +665,7 @@ static void html_move_bol_eol(EditState *s, int dir)
     m->dir = dir;
     m->xdmin = MAXINT;
     m->box = NULL;
-    css_box_iterate(hs->css_ctx, hs->top_box, 0, 0, m, left_right_func);
+    css_box_iterate(hs->css_ctx, hs->top_box, m, left_right_func);
     if (m->box) {
         
         offset = css_get_offset_pos(hs->css_ctx, m->box, xtarget, dir);
@@ -696,12 +700,16 @@ typedef struct {
     int dx_min;
     CSSBox *box;
     int x0;
+    int dx, dy;
 } MouseGotoContext;
 
 static int mouse_goto_func(void *opaque, CSSBox *box, int x, int y)
 {
     MouseGotoContext *m = opaque;
     int dy, dx;
+
+    x += m->dx;
+    y += m->dy;
 
     dy = seg_dist(m->yd, y, y + box->height);
     if (dy < m->dy_min) {
@@ -736,9 +744,9 @@ static void html_mouse_goto(EditState *s, int x, int y)
     m->xd = x;
     m->yd = y;
     m->box = NULL;
-
-    css_box_iterate(hs->css_ctx, hs->top_box, 
-                    s->x_disp[0], s->y_disp, m, mouse_goto_func);
+    m->dx = s->x_disp[0];
+    m->dy = s->y_disp;
+    css_box_iterate(hs->css_ctx, hs->top_box, m, mouse_goto_func);
     if (m->box) {
         offset = css_get_offset_pos(hs->css_ctx, m->box, x - m->x0, 0);
         if (offset >= 0) {
@@ -759,13 +767,14 @@ static void html_callback(EditBuffer *b,
     hs->up_to_date = 0;
 }
     
-void load_default_style_sheet(HTMLState *hs, const char *stylesheet_str)
+static void load_default_style_sheet(HTMLState *hs, const char *stylesheet_str, 
+                                     int flags)
 {
     CSSStyleSheet *style_sheet;
 
     style_sheet = css_new_style_sheet();
 
-    css_parse_style_sheet(style_sheet, stylesheet_str);
+    css_parse_style_sheet_str(style_sheet, stylesheet_str, flags);
 
     hs->default_style_sheet = style_sheet;
 }
@@ -774,7 +783,7 @@ void load_default_style_sheet(HTMLState *hs, const char *stylesheet_str)
    quirks are needed in the parser. */
 int gxml_mode_init(EditState *s, 
                    ModeSavedData *saved_data,
-                   int is_html, const char *default_stylesheet)
+                   int flags, const char *default_stylesheet)
 {
     HTMLState *hs = s->mode_data;
 
@@ -790,7 +799,9 @@ int gxml_mode_init(EditState *s,
     }
 
     eb_add_callback(s->b, html_callback, s);
-    load_default_style_sheet(hs, default_stylesheet);
+    hs->parse_flags = flags;
+
+    load_default_style_sheet(hs, default_stylesheet, flags);
 
     hs->up_to_date = 0;
     return 0;
@@ -798,7 +809,9 @@ int gxml_mode_init(EditState *s,
 
 static int html_mode_init(EditState *s, ModeSavedData *saved_data)
 {
-    return gxml_mode_init(s, saved_data, 1, qe_default_style_sheet);
+    return gxml_mode_init(s, saved_data, 
+                          XML_HTML | XML_HTML_SYNTAX | XML_IGNORE_CASE, 
+                          html_style);
 }
 
 static void html_mode_close(EditState *s)

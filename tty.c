@@ -104,8 +104,9 @@ static int term_init(QEditScreen *s, int w, int h)
     printf ("\030\032" "\r\xEF\x81\x81" "\033[6n\033D");
     scanf ("\033[%u;%u", &y, &x);/* get cursor position */
     printf("\033[1F" "\033[%uX", (x-1)); /* go back; erase 1 or 3 char */
+    s->charset = &charset_8859_1;
     if (x == 2) {
-        s->charset = CHARSET_UTF8;
+        s->charset = &charset_utf8;
     }
     
     atexit(term_exit);
@@ -196,12 +197,18 @@ static int term_get_key(QEditScreen *s, QEPollData *pd, QEEvent *ev)
         }
 
         /* charset handling */
-        if (ts->utf8_state == 0) {
-            ch = charset_to_unicode(ts->buf, s->charset);
+        if (s->charset == &charset_utf8) {
+            if (ts->utf8_state == 0) {
+                const char *p;
+                p = ts->buf;
+                ch = utf8_decode(&p);
+            } else {
+                ts->utf8_state = utf8_length[ts->buf[0]] - 1;
+                ts->utf8_index = 0;
+                continue;
+            }
         } else {
-            ts->utf8_state = charset_length(ts->buf[0], s->charset) - 1;
-            ts->utf8_index = 0;
-            continue;
+            ch = ts->buf[0];
         }
         
         switch(ts->input_state) {
@@ -362,7 +369,7 @@ static void term_close_font(QEditScreen *s, QEFont *font)
  * chars.  
  */
 
-static int term_glyph_width(QEditScreen *s, QEFont *font, unsigned int ucs)
+static int term_glyph_width(QEditScreen *s, unsigned int ucs)
 {
   /* fast test for majority of non-wide scripts */
   if (ucs < 0x900)
@@ -380,6 +387,19 @@ static int term_glyph_width(QEditScreen *s, QEFont *font, unsigned int ucs)
      );
 }
 
+static void term_text_metrics(QEditScreen *s, QEFont *font, 
+                              QECharMetrics *metrics,
+                              const unsigned int *str, int len)
+{
+    int i, x;
+    metrics->font_ascent = font->ascent;
+    metrics->font_descent = font->descent;
+    x = 0;
+    for(i=0;i<len;i++)
+        x += term_glyph_width(s, str[i]);
+    metrics->width = x;
+}
+        
 static void term_draw_text(QEditScreen *s, QEFont *font, 
                            int x, int y, const unsigned int *str, int len,
                            QEColor color)
@@ -404,7 +424,7 @@ static void term_draw_text(QEditScreen *s, QEFont *font,
         while (len > 0) {
             cc = *str++;
             len--;
-            w = term_glyph_width(s, font, cc);
+            w = term_glyph_width(s, cc);
             x += w;
             if (x >= s->clip_x1) {
                 /* now we are on the screen. need to put spaces for
@@ -426,7 +446,7 @@ static void term_draw_text(QEditScreen *s, QEFont *font,
     }
     for (; len > 0; len--) {
         cc = *str++;
-        w = term_glyph_width(s, font, cc);
+        w = term_glyph_width(s, cc);
         /* XXX: would need to put spacs for wide chars */
         if (x + w > s->clip_x2) 
             break;
@@ -512,7 +532,7 @@ static QEDisplay tty_dpy = {
     term_fill_rectangle,
     term_open_font,
     term_close_font,
-    term_glyph_width,
+    term_text_metrics,
     term_draw_text,
     term_set_clip,
     NULL, /* no selection handling */

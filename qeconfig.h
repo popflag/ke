@@ -55,6 +55,7 @@ CmdDef basic_commands[] = {
     CMD0( KEY_META('q'), KEY_NONE, "fill-paragraph", do_fill_paragraph)
     CMD0( KEY_META('{'), KEY_NONE, "backward-paragraph", do_backward_paragraph)
     CMD0( KEY_META('}'), KEY_NONE, "forward-paragraph", do_forward_paragraph)
+    CMD0( KEY_CTRLX(KEY_CTRL('x')), KEY_NONE, "exchange-point-and-mark", do_exchange_point_and_mark)
 
     /* keyboard macros */
     CMD0( KEY_CTRLX('('), KEY_NONE, "start-kbd-macro", do_start_macro)
@@ -76,7 +77,10 @@ CmdDef basic_commands[] = {
           do_describe_key_briefly)
 
     /* international */
-    CMD0( KEY_CTRLXRET('f'), KEY_NONE, "cycle-charset", do_cycle_charset)
+    CMD1s( KEY_CTRLXRET('f'), KEY_NONE, "set-buffer-file-coding-system", 
+           do_set_buffer_file_coding_system, NULL)
+    CMD1s( KEY_NONE, KEY_NONE, "convert-buffer-file-coding-system", 
+           do_convert_buffer_file_coding_system, NULL)
     CMD0( KEY_CTRLXRET('b'), KEY_NONE, "toggle-bidir", do_toggle_bidir)
     CMD0( KEY_CTRLXRET(KEY_CTRL('\\')), KEY_NONE, 
           "set-input-method", do_set_input_method)
@@ -86,6 +90,7 @@ CmdDef basic_commands[] = {
     /* styles & display */
     CMDsss( KEY_NONE, KEY_NONE, "set-style", do_set_style)
     CMDii( KEY_NONE, KEY_NONE, "set-display-size", do_set_display_size)
+    CMDss( KEY_NONE, KEY_NONE, "set-system-font", do_set_system_font)
     
     /* non standard mappings */
     CMD0( KEY_CTRLXRET('l'), KEY_NONE, "toggle-line-numbers", do_line_numbers)

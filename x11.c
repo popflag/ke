@@ -35,21 +35,38 @@
 
 #include "qe.h"
 
+/* NOTE: XFT code is currently broken */
+
+//#define FBFTEST
+
+#ifdef FBFTEST
+#include "fbfrender.h"
+#endif
+
 static QEFont *term_open_font(QEditScreen *s, int style, int size);
 static void term_close_font(QEditScreen *s, QEFont *font);
-static int term_glyph_width(QEditScreen *s, QEFont *font, unsigned int cc);
 
 static Display *display;
 static int xscreen;
 static Window window;
-static GC gc;
+static GC gc, gc_pixmap;
 static XWindowAttributes attr;
 static int event_mask;
 static XIM xim; /* X11 input method */
 static XIC xic; /* X11 input context */
+static Pixmap dbuffer;
 #ifdef CONFIG_XFT
 static XftDraw		*renderDraw;
 #endif
+#ifdef FBFTEST
+static GC gc_glyph;
+#endif
+
+/* update region to speed up double buffer flush */
+#define UPDATE_MAX_REGIONS 3
+#define UPDATE_DMIN 64
+static int update_nb;
+static CSSRect update_rects[UPDATE_MAX_REGIONS];
 
 extern QEDisplay x11_dpy;
 static int visual_depth;
@@ -57,12 +74,77 @@ static int visual_depth;
 static int force_tty = 0;
 static const char *display_str = "";
 static const char *geometry_str = "80x25";
+
+const char *default_x11_fonts[NB_FONT_FAMILIES] = {
 #ifdef CONFIG_XFT
-static const char *font_family_str = "mono";
+    "mono",
 #else
-static const char *font_family_str = "fixed";
+    "fixed,unifont",
 #endif
+    "times,unifont",
+    "helvetica,unifont",
+};
+    
 static int font_ptsize = 0;
+
+static void update_reset(void)
+{
+    int i;
+    for(i=0;i<UPDATE_MAX_REGIONS;i++)
+        css_set_rect(update_rects + i, 0, 0, 0, 0);
+    update_nb = 0;
+}
+
+static inline int rect_dist(CSSRect *r1, CSSRect *r2)
+{
+    int dx, dy;
+
+    if (r2->x2 < r1->x1)
+        dx = r1->x1 - r2->x2;
+    else if (r2->x1 > r1->x2) 
+        dx = r2->x1 - r1->x2;
+    else
+        dx = 0;
+
+    if (r2->y2 < r1->y1)
+        dy = r1->y1 - r2->y2;
+    else if (r2->y1 > r1->y2) 
+        dy = r2->y1 - r1->y2;
+    else
+        dy = 0;
+    if (dy > dx)
+        dx = dy;
+    return dx;
+}
+
+static void update_rect(int x1, int y1, int x2, int y2)
+{
+    CSSRect r, *r1, *r2;
+    int i, d, dmin;
+
+    css_set_rect(&r, x1, y1, x2, y2);
+    if (css_is_null_rect(&r))
+        return;
+
+    /* find closest rectangle */
+    dmin = MAXINT;
+    r2 = update_rects;
+    r1 = NULL;
+    for(i=0;i<update_nb;i++) {
+        d = rect_dist(r2, &r);
+        if (d < dmin) {
+            dmin = d;
+            r1 = r2;
+        }
+        r2++;
+    }
+    if (dmin < UPDATE_DMIN || update_nb == UPDATE_MAX_REGIONS) {
+        css_union_rect(r1, &r);
+    } else {
+        *r2 = r;
+        update_nb++;
+    }
+}
 
 static int term_probe(void)
 {
@@ -89,6 +171,7 @@ static int term_init(QEditScreen *s, int w, int h)
     const char *p;
     QEFont *font;
     QEStyleDef default_style;
+    XGCValues gc_val;
 
     memcpy(&s->dpy, &x11_dpy, sizeof(QEDisplay));
 
@@ -116,7 +199,7 @@ static int term_init(QEditScreen *s, int w, int h)
         exit(1);
     }
     font_ysize = font->ascent + font->descent;
-    font_xsize = term_glyph_width(s, font, 'x');
+    font_xsize = glyph_width(s, font, 'x');
     term_close_font(s, font);
     
     p = geometry_str;
@@ -138,7 +221,7 @@ static int term_init(QEditScreen *s, int w, int h)
     ysize *= font_ysize;
     s->width = xsize;
     s->height = ysize;
-    s->charset = CHARSET_UTF8;
+    s->charset = &charset_utf8;
 
     s->clip_x1 = 0;
     s->clip_y1 = 0;
@@ -211,14 +294,39 @@ static int term_init(QEditScreen *s, int w, int h)
     renderDraw = XftDrawCreate (display, window, attr.visual, 
                                 DefaultColormap (display, xscreen));
 #endif
+    /* double buffer handling */
+    gc_pixmap = XCreateGC(display, window, 0, NULL);
+    gc_val.graphics_exposures = 0;
+    XChangeGC(display, gc_pixmap, GCGraphicsExposures, &gc_val);
+    dbuffer = XCreatePixmap(display, window, xsize, ysize, attr.depth);
+    /* erase pixmap */
+    XSetForeground(display, gc, BlackPixel(display, xscreen));
+    XFillRectangle(display, dbuffer, gc, 
+                   0, 0, xsize, ysize);
+    update_reset();
+#ifdef FBFTEST
+    gc_glyph = XCreateGC(display, window, 0, NULL);
+    XSetFillStyle(display, gc_glyph, FillStippled);
+    fbf_render_init(".");
+#endif
     return 0;
 }
 
 static void term_close(QEditScreen *s)
 {
+    XFreePixmap(display, dbuffer);
     XCloseDisplay(display);
 }
 
+static void term_resize(QEditScreen *s, int w, int h)
+{
+    s->width = w;
+    s->height = h;
+    /* resize double buffer */
+    XFreePixmap(display, dbuffer);
+    dbuffer = XCreatePixmap(display, window, w, h, attr.depth);
+}
+                
 static unsigned long get_x11_color(QEColor color)
 {
     unsigned int r, g, b;
@@ -255,7 +363,7 @@ static void xor_rectangle(QEditScreen *s,
     XSetForeground(display, gc, fg);
     XSetFunction(display, gc, GXxor);
 
-    XFillRectangle(display, window, gc, x, y, w, h);
+    XFillRectangle(display, dbuffer, gc, x, y, w, h);
 
     XSetFunction(display, gc, GXcopy);
 }
@@ -302,6 +410,7 @@ static QEFont *term_open_font(QEditScreen *s, int style, int size)
     font = malloc(sizeof(QEFont));
     if (!font)
         return NULL;
+
 
     switch(style & QE_FAMILY_MASK) {
     default:
@@ -380,6 +489,8 @@ static void term_fill_rectangle(QEditScreen *s,
 {
     unsigned long xcolor;
 
+    update_rect(x1, y1, x1 + w, y1 + h);
+
     if (color == QECOLOR_XOR) {
         xor_rectangle(s, x1, y1, w, h);
         return;
@@ -387,7 +498,7 @@ static void term_fill_rectangle(QEditScreen *s,
 
     xcolor = get_x11_color(color);
     XSetForeground(display, gc, xcolor);
-    XFillRectangle(display, window, gc, 
+    XFillRectangle(display, dbuffer, gc, 
                    x1, y1, w, h);
 }
 
@@ -416,30 +527,44 @@ static void get_entry(char *buf, int buf_size, const char **pp)
 
 static QEFont *term_open_font(QEditScreen *s, int style, int size)
 {
-    const char *family;
+    char family[128];
+    const char *family_list, *p1;
     XFontStruct *xfont;
     QEFont *font;
     char buf[512];
-    int count, found, dist, dist_min, i, size1;
+    int count, found, dist, dist_min, i, size1, font_index, font_fallback;
     char **list;
     const char *p;
 
     font = malloc(sizeof(QEFont));
     if (!font)
         return NULL;
+    
+    /* get font name */
+    font_index = ((style & QE_FAMILY_MASK) >> QE_FAMILY_SHIFT) - 1;
+    if ((unsigned)font_index >= NB_FONT_FAMILIES)
+        font_index = 0; /* fixed font is default */
+    family_list = qe_state.system_fonts[font_index];
+    if (family_list[0] == '\0')
+        family_list = default_x11_fonts[font_index];
 
-    switch(style & QE_FAMILY_MASK) {
-    default:
-    case QE_FAMILY_FIXED:
-        family = font_family_str;
-        break;
-    case QE_FAMILY_SANS:
-        family = "helvetica";
-        break;
-    case QE_FAMILY_SERIF:
-        family = "times";
-        break;
+    /* take the nth font number in family list */
+    font_fallback = (style & QE_FAMILY_FALLBACK_MASK) >> QE_FAMILY_FALLBACK_SHIFT;
+    p = family_list;
+    for(i=0;i<font_fallback;i++) {
+        p = strchr(p, ',');
+        if (!p) {
+            /* no font found */
+            free(font);
+            return NULL;
+        }
+        p++;
     }
+    p1 = strchr(p, ',');
+    if (!p1)
+        pstrcpy(family, sizeof(family), p);
+    else
+        pstrncpy(family, sizeof(family), p, p1 - p);
 #if 0
     for(i=0;i<2;i++) {
         char buf1[32];
@@ -526,50 +651,192 @@ static void term_close_font(QEditScreen *s, QEFont *font)
     free(font);
 }
 
-static int term_glyph_width(QEditScreen *s, QEFont *font, unsigned int cc)
+/* get a char struct associated to a char. Return NULL if no glyph
+   associated. */
+static XCharStruct *get_char_struct(QEFont *font, int cc)
 {
     XFontStruct *xfont = font->private;
-    XChar2b x11_str[1];
-    
-    x11_str[0].byte1 = (cc >> 8) & 0xff;
-    x11_str[0].byte2 = (cc) & 0xff;
+    int b1, b2;
+    XCharStruct *cs;
 
-    return XTextWidth16(xfont, x11_str, 1);
+    if (xfont->min_byte1 == 0 && xfont->max_byte1 == 0) {
+        if (cc > xfont->max_char_or_byte2)
+            return NULL;
+        cc -= xfont->min_char_or_byte2;
+        if (cc < 0)
+            return NULL;
+    } else {
+        b1 = (cc >> 8) & 0xff;
+        b2 = cc & 0xff;
+        if (b1 > xfont->max_byte1)
+            return NULL;
+        b1 -= xfont->min_byte1;
+        if (b1 < 0)
+            return NULL;
+        if (b2 > xfont->max_char_or_byte2)
+            return NULL;
+        b2 -= xfont->min_char_or_byte2;
+        if (b2 < 0)
+            return NULL;
+        cc = b1 * (xfont->max_char_or_byte2 - 
+                   xfont->min_char_or_byte2 + 1) + b2;
+    }
+    cs = xfont->per_char;
+    if (!cs)
+        return &xfont->min_bounds; /* all char have same metrics */
+    cs += cc;
+    /* fast test for non existant char */
+    if (cs->width == 0 &&
+        (cs->ascent | cs->descent | cs->rbearing | cs->lbearing) == 0) {
+        return NULL;
+    } else {
+        return cs;
+    }
+}
+
+static XCharStruct *handle_fallback(QEditScreen *s, QEFont **out_font, 
+                                    QEFont *font, unsigned int cc)
+{
+    XFontStruct *xfont = font->private;
+    XCharStruct *cs;
+    int fallback_count;
+    QEFont *font1;
+
+
+    /* fallback case */
+    fallback_count = 1;
+    for(;;) {
+        font1 = select_font(s, font->style | 
+                            (fallback_count << QE_FAMILY_FALLBACK_SHIFT), font->size);
+        if (!font1)
+            break;
+        cs = get_char_struct(font1, cc);
+        if (cs) {
+            *out_font = font1;
+            return cs;
+        }
+        fallback_count++;
+    }
+    
+    /* really no glyph : use default char in current font */
+    xfont = font->private;
+    cs = get_char_struct(font, xfont->default_char);
+    *out_font = font;
+    return cs;
+}
+
+static void term_text_metrics(QEditScreen *s, QEFont *font, 
+                              QECharMetrics *metrics,
+                              const unsigned int *str, int len)
+{
+    QEFont *font1;
+    XCharStruct *cs;
+    int i, x;
+    unsigned int cc;
+
+    metrics->font_ascent = font->ascent;
+    metrics->font_descent = font->descent;
+    x = 0;
+    for(i=0;i<len;i++) {
+        cc = str[i];
+        cs = get_char_struct(font, cc);
+        if (cs) {
+            /* most common case */
+            x += cs->width;
+        } else {
+            /* no glyph: use a fallback font */
+            cs = handle_fallback(s, &font1, font, cc);
+            if (cs) {
+                x += cs->width;
+                metrics->font_ascent = max(metrics->font_ascent, font1->ascent);
+                metrics->font_descent = max(metrics->font_descent, font1->descent);
+            }
+        }
+    }
+    metrics->width = x;
 }
 
 static void term_draw_text(QEditScreen *s, QEFont *font,
-                           int x, int y, const unsigned int *str, int len,
+                           int x1, int y, const unsigned int *str, int len,
                            QEColor color)
 {
-    XFontStruct *xfont = font->private;
+    XFontStruct *xfont;
+    QEFont *font1, *last_font;
+    XCharStruct *cs;
 #ifdef __GNUC__
     XChar2b x11_str[len];
 #else
     XChar2b x11_str[LINE_MAX_SIZE];
 #endif
-    int i;
+    XChar2b *q;
+    int i, l, x, x_start;
     unsigned int cc;
     unsigned long xcolor;
+    
     xcolor = get_x11_color(color);
-    for (i = 0;i < len; i++) {
-        cc = str[i];
-        x11_str[i].byte1 = (cc >> 8) & 0xff;
-        x11_str[i].byte2 = (cc) & 0xff;
-    }
     XSetForeground(display, gc, xcolor);
-    XSetFont(display, gc, xfont->fid);
-    XDrawString16(display, window, gc,
-                  x, y, x11_str, len);
+    q = x11_str;
+    i = 0;
+    x = x1;
+    x_start = x;
+    last_font = font;
+    while (i < len) {
+        cc = str[i++];
+        cs = get_char_struct(font, cc);
+        if (cs) {
+            font1 = font; /* most common case */
+        } else {
+            /* complicated case: fallback */
+            cs = handle_fallback(s, &font1, font, cc);
+            if (!cs) {
+                /* still no char: use default glyph */
+                xfont = font->private;
+                cc = xfont->default_char;
+            }
+        }
+        /* flush previous chars if font change needed */
+        if (font1 != last_font && q > x11_str) {
+            xfont = last_font->private;
+            l = q - x11_str;
+            XSetFont(display, gc, xfont->fid);
+            XDrawString16(display, dbuffer, gc,
+                          x_start, y, x11_str, l);
+            update_rect(x_start, y - last_font->ascent, x, y + last_font->descent);
+            x_start = x;
+            q = x11_str;
+        }
+        last_font = font1;
+        q->byte1 = (cc >> 8) & 0xff;
+        q->byte2 = (cc) & 0xff;
+        q++;
+        x += cs->width;
+    }
+    if (q > x11_str) {
+        /* flush remaining chars (more common case) */
+        xfont = last_font->private;
+        l = q - x11_str;
+        XSetFont(display, gc, xfont->fid);
+        XDrawString16(display, dbuffer, gc,
+                      x_start, y, x11_str, l);
+        update_rect(x_start, y - last_font->ascent, x, y + last_font->descent);
+    }
     /* underline synthesis */
-    if (font->style & QE_STYLE_UNDERLINE) {
+    if (font->style & (QE_STYLE_UNDERLINE | QE_STYLE_LINE_THROUGH)) {
         int dy, h, w;
-        dy = (font->descent + 1) / 3;
         h = (font->descent + 2) / 4;
         if (h < 1)
             h = 1;
-        w = XTextWidth16(xfont, x11_str, len);
-        XFillRectangle(display, window, gc, 
-                       x, y + dy, w, h);
+        w = x - x1;
+        if (font->style & QE_STYLE_UNDERLINE) {
+            dy = (font->descent + 1) / 3;
+            XFillRectangle(display, dbuffer, gc, 
+                           x1, y + dy, w, h);
+        }
+        if (font->style & QE_STYLE_LINE_THROUGH) {
+            dy = -(font->ascent / 2 - 1);
+            XFillRectangle(display, dbuffer, gc, 
+                           x1, y + dy, w, h);
+        }
     }
 }
 #endif
@@ -588,6 +855,33 @@ static void term_set_clip(QEditScreen *s,
 
 static void term_flush(QEditScreen *s)
 {
+    CSSRect *r;
+    int i, w, h;
+
+    r = update_rects;
+    for(i=0;i<update_nb;i++) {
+        if (r->x1 < 0)
+            r->x1 = 0;
+        if (r->x2 > s->width)
+            r->x2 = s->width;
+        if (r->y1 < 0)
+            r->y1 = 0;
+        if (r->y2 > s->height)
+            r->y2 = s->height;
+        w = r->x2 - r->x1;
+        h = r->y2 - r->y1;
+        if (w > 0 && h > 0) {
+            XCopyArea(display, dbuffer, window, gc_pixmap,
+                      r->x1, r->y1, w, h, r->x1, r->y1);
+#if 0
+            XSetForeground(display, gc_pixmap, 0xffff);
+            XDrawRectangle(display, window, gc_pixmap, r->x1, r->y1,
+                           w - 1, h - 1);
+#endif
+        }
+        r++;
+    }
+    update_reset();
 }
 
 static void term_selection_activate(QEditScreen *s)
@@ -734,8 +1028,7 @@ static int get_unicode_key(QEditScreen *s, QEPollData *pd, QEEvent *ev)
                 int w, h;
                 w = xev.xconfigure.width;
                 h = xev.xconfigure.height;
-                s->width = w;
-                s->height = h;
+                term_resize(s, w, h);
                 goto expose_event;
             }
         case Expose:
@@ -891,8 +1184,11 @@ static int get_unicode_key(QEditScreen *s, QEPollData *pd, QEEvent *ev)
                 default:
                     if (len > 0) {
 #ifdef X_HAVE_UTF8_STRING
-                        buf[len] = '\0';
-                        key = charset_to_unicode(buf, CHARSET_UTF8);
+                        {
+                            const char *p = buf;
+                            buf[len] = '\0';
+                            key = utf8_decode(&p);
+                        }
 #else
                         key = buf[0];
 #endif
@@ -910,6 +1206,74 @@ static int get_unicode_key(QEditScreen *s, QEPollData *pd, QEEvent *ev)
     return 1;
 }
 
+#ifdef FBFTEST
+
+static void term_draw_glyph(QEditScreen *s,
+                            int x1, int y1, GlyphCache *g, QEColor color)
+{
+    Pixmap gpix;
+    unsigned long xcolor;
+    int x, y, w, h;
+    static GC gc1 = 0;
+
+    w = g->w;
+    h = g->h;
+    gpix = (Pixmap)g->private;
+    if (!gpix) {
+        /* XXX: no cache yet */
+        gpix = XCreatePixmap(display, dbuffer, w, h, 1);
+        if (!gc1)
+            gc1 = XCreateGC(display, gpix, 0, NULL);
+        XSetForeground(display, gc1, 0);
+        XFillRectangle(display, gpix, gc1, 0, 0, w, h);
+        XSetForeground(display, gc1, 1);
+        for(y = 0; y < h; y++) {
+            for(x = 0; x < w; x++) {
+                if (g->data[y * g->w + x])
+                    XDrawPoint(display, gpix, gc1, x, y);
+            }
+        }
+        g->private = (void *)gpix;
+    }
+    
+    xcolor = get_x11_color(color);
+    XSetForeground(display, gc_glyph, xcolor);
+    XSetStipple(display, gc_glyph, gpix);
+    XSetTSOrigin(display, gc_glyph, x1, y1);
+    XFillRectangle(display, dbuffer, gc_glyph, x1, y1, w, h);
+}
+
+static void term_free_glyph(QEditScreen *s, GlyphCache *g)
+{
+    Pixmap gpix;
+    gpix = (Pixmap)g->private;
+    XFreePixmap(display, gpix);
+}
+
+/* testing */
+
+static QEDisplay x11_dpy = {
+    "x11",
+    term_probe,
+    term_init,
+    term_close,
+    NULL,
+    term_flush,
+    get_unicode_key,
+    term_fill_rectangle,
+    fbf_open_font,
+    fbf_close_font,
+    fbf_glyph_width,
+    fbf_draw_text,
+    term_set_clip,
+    term_selection_activate,
+    term_selection_request,
+    dpy_draw_glyph: term_draw_glyph,
+    dpy_free_glyph: term_free_glyph,
+};
+
+#else
+
 static QEDisplay x11_dpy = {
     "x11",
     term_probe,
@@ -921,12 +1285,14 @@ static QEDisplay x11_dpy = {
     term_fill_rectangle,
     term_open_font,
     term_close_font,
-    term_glyph_width,
+    term_text_metrics,
     term_draw_text,
     term_set_clip,
     term_selection_activate,
     term_selection_request,
 };
+
+#endif
 
 static CmdOptionDef cmd_options[] = {
     { "nw", NULL, CMD_OPT_BOOL, "force tty terminal usage", 
@@ -935,8 +1301,6 @@ static CmdOptionDef cmd_options[] = {
       {string_ptr: &display_str} },
     { "geometry", "WxH", CMD_OPT_STRING | CMD_OPT_ARG, "set X11 display size", 
       {string_ptr: &geometry_str} },
-    { "fa", "family", CMD_OPT_STRING | CMD_OPT_ARG, "set fixed font family", 
-      {string_ptr: &font_family_str} },
     { "fs", "ptsize", CMD_OPT_INT | CMD_OPT_ARG, "set default font size", 
       {int_ptr: &font_ptsize} },
     { NULL },

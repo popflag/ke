@@ -27,15 +27,16 @@ typedef enum {
     FRIBIDI_TYPE_RLO,		/* Right-To-Left override */
 
     /* The following are only used internally */
-    FRIBIDI_TYPE_L = FRIBIDI_TYPE_LTR,
-    FRIBIDI_TYPE_R = FRIBIDI_TYPE_RTL,
-    FRIBIDI_TYPE_CM = FRIBIDI_TYPE_ON + 2,
     FRIBIDI_TYPE_SOT,
     FRIBIDI_TYPE_EOT,
     FRIBIDI_TYPE_N,
     FRIBIDI_TYPE_E,
     FRIBIDI_TYPE_CTL,		/* Control units */
     FRIBIDI_TYPE_EO,		/* Control units */
+    FRIBIDI_TYPE_NULL,		/* type record is to be deleted */
+    FRIBIDI_TYPE_L = FRIBIDI_TYPE_LTR,
+    FRIBIDI_TYPE_R = FRIBIDI_TYPE_RTL,
+    FRIBIDI_TYPE_CM = FRIBIDI_TYPE_ON + 2,
 } FriBidiCharType;
 
 /*======================================================================
@@ -49,6 +50,7 @@ typedef struct _TypeLink {
 } TypeLink;
 
 FriBidiCharType fribidi_get_type(FriBidiChar ch);
+FriBidiCharType fribidi_get_type_test(FriBidiChar ch);
 FriBidiChar fribidi_get_mirror_char(FriBidiChar ch);
 
 void fribidi_analyse_string(TypeLink * type_rl_list,

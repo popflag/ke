@@ -1,7 +1,8 @@
 /* FriBidi - Library of BiDi algorithm
  * Copyright (C) 1999 Dov Grobgeld
  * 
- * The optimizations to reduce the code size from 13 KB to 3 KB are
+ * The optimizations to reduce the code size from 13 KB to 3 KB and
+ * the embed/override hack handling are 
  * Copyright (C) 2000 Fabrice Bellard.
  *
  * This library is free software; you can redistribute it and/or
@@ -183,6 +184,15 @@ FriBidiCharType fribidi_get_type(FriBidiChar ch)
     return property_val[m];
 }
 
+/* version for test with ASCII chars */
+FriBidiCharType fribidi_get_type_test(FriBidiChar ch)
+{
+    if (ch >= 'A' && ch <= 'Z')
+        return FRIBIDI_TYPE_RTL;
+    else
+        return fribidi_get_type(ch);
+}
+
 FriBidiChar
 fribidi_get_mirror_char(FriBidiChar ch)
 {
@@ -240,7 +250,9 @@ static void compact_list(TypeLink * list_tab)
         type = p->type;
         len = p->len;
         p++;
-        if (type != FRIBIDI_TYPE_EOT) {
+        if (type == FRIBIDI_TYPE_NULL) {
+            /* nothing to do */
+        } else if (type != FRIBIDI_TYPE_EOT) {
             while (p->type == type) {
                 len += p->len;
                 p++;
@@ -340,6 +352,9 @@ static void print_types_re(TypeLink * pp_tab, int level)
 
 #endif
 
+#define STACK_SIZE 64
+
+
 /*======================================================================
 //  This function should follow the Unicode specification closely!
 //
@@ -350,9 +365,13 @@ void fribidi_analyse_string(TypeLink * type_rl_list,
                             int *pmax_level)
 {
     int base_level, base_dir;
-    int max_level;
+    int max_level, level, override;
     int last_strong;
     TypeLink *pp;
+    unsigned char stack_level[STACK_SIZE];
+    unsigned char stack_override[STACK_SIZE];
+    int stack_index;
+    
 
 #ifdef DEBUG
     print_types_re(type_rl_list, 0);
@@ -367,16 +386,22 @@ void fribidi_analyse_string(TypeLink * type_rl_list,
 	base_level = 1;
     }
     /* Search for first strong character and use its direction as base
-       direciton */
+       direction */
     else {
 	base_level = 0;		/* Default */
 	base_dir = FRIBIDI_TYPE_N;
 	for (pp = type_rl_list; pp->type != FRIBIDI_TYPE_EOT; pp++) {
-	    if (RL_TYPE(pp) == FRIBIDI_TYPE_R) {
+            int type;
+            type = RL_TYPE(pp);
+	    if (type == FRIBIDI_TYPE_R ||
+                type == FRIBIDI_TYPE_RLE ||
+                type == FRIBIDI_TYPE_RLO) {
 		base_level = 1;
 		base_dir = FRIBIDI_TYPE_R;
 		break;
-	    } else if (RL_TYPE(pp) == FRIBIDI_TYPE_L) {
+	    } else if (type == FRIBIDI_TYPE_L ||
+                       type == FRIBIDI_TYPE_LRE ||
+                       type == FRIBIDI_TYPE_LRO) {
 		base_level = 0;
 		base_dir = FRIBIDI_TYPE_L;
 		break;
@@ -396,6 +421,62 @@ void fribidi_analyse_string(TypeLink * type_rl_list,
 	    }
 	}
     }
+
+    /* hack for RLE/LRE/RLO/LRO/PDF. It is not complete in case of
+       errors or with neutrals. Better take the latest version of
+       fribidi ? */
+    level = base_level;
+    override = FRIBIDI_TYPE_N;
+    stack_index = 0;
+    for (pp = type_rl_list + 1; pp->type != FRIBIDI_TYPE_EOT; pp++) {
+        int type, i;
+        type = RL_TYPE(pp);
+        if (type == FRIBIDI_TYPE_LRE || 
+            type == FRIBIDI_TYPE_RLE || 
+            type == FRIBIDI_TYPE_LRO || 
+            type == FRIBIDI_TYPE_RLO) {
+            for(i=0;i<RL_LEN(pp);i++) {
+                if (stack_index < STACK_SIZE) {
+                    /* push level & override */
+                    stack_level[stack_index] = level;
+                    stack_override[stack_index] = override;
+                    stack_index++;
+                    /* compute new level */
+                    if (type == FRIBIDI_TYPE_LRE ||
+                        type == FRIBIDI_TYPE_LRO) {
+                        level = (level + 2) & ~1; /* least greater even */
+                    } else {
+                        level = (level + 1) | 1; /* least greater odd */
+                    }
+                    /* compute new override */
+                    if (type == FRIBIDI_TYPE_LRO)
+                        override = FRIBIDI_TYPE_L;
+                    else if (type == FRIBIDI_TYPE_RLO)
+                        override = FRIBIDI_TYPE_R;
+                    else
+                        override = FRIBIDI_TYPE_N;
+                }
+            }
+            RL_TYPE(pp) = FRIBIDI_TYPE_NULL;
+        } else if (type == FRIBIDI_TYPE_PDF) {
+            for(i=0;i<RL_LEN(pp);i++) {
+                if (stack_index > 0) {
+                    stack_index--;
+                    /* pop level & override */
+                    level = stack_level[stack_index];
+                    override = stack_override[stack_index];
+                }
+            }
+            RL_TYPE(pp) = FRIBIDI_TYPE_NULL;
+        } else {
+            RL_LEVEL(pp) = level;
+            /* if override defined, then modify type accordingly */
+            if (override != FRIBIDI_TYPE_N)
+                RL_TYPE(pp) = override;
+        }
+    }
+
+    compact_list(type_rl_list);
 
     /* 4. Resolving weak types */
     last_strong = base_dir;
@@ -510,39 +591,34 @@ void fribidi_analyse_string(TypeLink * type_rl_list,
     compact_list(type_rl_list);
 
     /* 6. Resolving Implicit levels */
-    {
-	int level = base_level;
-	max_level = base_level;
-
-	for (pp = type_rl_list + 1; pp->type != FRIBIDI_TYPE_EOT; pp++) {
-	    int this_type = RL_TYPE(pp);
-            
-	    /* This code should be expanded to handle explicit directions! */
-
-	    /* Even */
-	    if (level % 2 == 0) {
-		if (this_type == FRIBIDI_TYPE_R)
-		    RL_LEVEL(pp) = level + 1;
-		else if (this_type == FRIBIDI_TYPE_AN)
-		    RL_LEVEL(pp) = level + 2;
-		else if (RL_TYPE(pp-1) != FRIBIDI_TYPE_L && this_type == FRIBIDI_TYPE_EN)
-		    RL_LEVEL(pp) = level + 2;
-		else
-		    RL_LEVEL(pp) = level;
-	    }
-	    /* Odd */
-	    else {
-		if (this_type == FRIBIDI_TYPE_L
-		    || this_type == FRIBIDI_TYPE_AN
-		    || this_type == FRIBIDI_TYPE_EN)
-		    RL_LEVEL(pp) = level + 1;
-		else
-		    RL_LEVEL(pp) = level;
-	    }
-
-	    if (RL_LEVEL(pp) > max_level)
-		max_level = RL_LEVEL(pp);
-	}
+    max_level = base_level;
+    
+    for (pp = type_rl_list + 1; pp->type != FRIBIDI_TYPE_EOT; pp++) {
+        int this_type = RL_TYPE(pp);
+        
+        level = RL_LEVEL(pp);
+        if ((level & 1) == 0) {
+            /* Even */
+            if (this_type == FRIBIDI_TYPE_R)
+                RL_LEVEL(pp) = level + 1;
+            else if (this_type == FRIBIDI_TYPE_AN)
+                RL_LEVEL(pp) = level + 2;
+            else if (RL_TYPE(pp-1) != FRIBIDI_TYPE_L && this_type == FRIBIDI_TYPE_EN)
+                RL_LEVEL(pp) = level + 2;
+            else
+                RL_LEVEL(pp) = level;
+        } else {
+        /* Odd */
+            if (this_type == FRIBIDI_TYPE_L
+                || this_type == FRIBIDI_TYPE_AN
+                || this_type == FRIBIDI_TYPE_EN)
+                RL_LEVEL(pp) = level + 1;
+            else
+                RL_LEVEL(pp) = level;
+        }
+        
+        if (RL_LEVEL(pp) > max_level)
+            max_level = RL_LEVEL(pp);
     }
 
     compact_list(type_rl_list);

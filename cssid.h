@@ -61,3 +61,7 @@
      CSSID(vspace)
      CSSID(alt)
      CSSID(src)
+     CSSID(programlisting)
+     CSSIDSTR(list_item, "list-item")
+     CSSID(start)
+     CSSID(html)

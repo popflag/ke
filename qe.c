@@ -1023,18 +1023,6 @@ void text_mouse_goto(EditState *s, int x, int y)
 }
 #endif
 
-int to_hex(int key)
-{
-    if (key >= '0' && key <= '9')
-        return key - '0';
-    else if (key >= 'a' && key <= 'f')
-        return key - 'a' + 10;
-    else if (key >= 'A' && key <= 'F')
-        return key - 'A' + 10;
-    else
-        return -1;
-}
-
 void do_char(EditState *s, int key)
 {
     if (s->b->flags & BF_READONLY)
@@ -1248,6 +1236,15 @@ void do_yank_pop(EditState *s)
     do_yank(s);
 }
 
+void do_exchange_point_and_mark(EditState *s)
+{
+    int tmp;
+
+    tmp = s->b->mark;
+    s->b->mark = s->offset;
+    s->offset = tmp;
+}
+
 void do_set_mode(EditState *s, ModeDef *m, ModeSavedData *saved_data)
 {
     int size;
@@ -1294,10 +1291,74 @@ static void do_cmd_set_mode(EditState *s, void *mode)
     do_set_mode(s, m, NULL);
 }
 
-void do_cycle_charset(EditState *s)
+void charset_completion(StringArray *cs, const char *charset_str)
 {
-    if (++s->b->charset == CHARSET_NB)
-        s->b->charset = 0;
+    QECharset *p;
+    int len;
+
+    len = strlen(charset_str);
+    for(p = first_charset; p != NULL; p = p->next) {
+        if (!strncmp(p->name, charset_str, len))
+            add_string(cs, p->name);
+    }
+}
+
+QECharset *read_charset(EditState *s, const char *charset_str)
+{
+    char buf[128];
+    QECharset *charset;
+    
+    if (edit_line(buf, sizeof(buf), NULL, 
+                  "Charset: ", NULL, charset_completion) <= 0) 
+        return NULL;
+
+    charset = find_charset(buf);
+    if (!charset) {
+        put_status(s, "Unknown charset '%s'", buf);
+        return NULL;
+    }
+    return charset;
+}
+
+void do_set_buffer_file_coding_system(EditState *s, const char *charset_str)
+{
+    QECharset *charset;
+    
+    charset = read_charset(s, charset_str);
+    if (!charset)
+        return;
+    eb_set_charset(s->b, charset);
+}
+
+/* convert the charset of a buffer to another charset */
+void do_convert_buffer_file_coding_system(EditState *s, 
+                                          const char *charset_str)
+{
+    QECharset *charset;
+    EditBuffer *b1, *b;
+    int offset, c, len;
+    char buf[MAX_CHAR_BYTES];
+    
+    charset = read_charset(s, charset_str);
+    if (!charset)
+        return;
+
+    b1 = eb_new("*tmp*", BF_SYSTEM);
+
+    /* well, not very fast, but simple */
+    b = s->b;
+    for(offset = 0; offset < b->total_size;) {
+        c = eb_nextc(b, offset, &offset);
+        len = unicode_to_charset(buf, c, charset);
+        eb_write(b1, b1->total_size, buf, len);
+    }
+    
+    /* replace current buffer with convertion */
+    eb_delete(b, 0, b->total_size);
+    eb_insert_buffer(b, 0, b1, 0, b1->total_size);
+
+    eb_free(b1);
+    eb_set_charset(b, charset);
 }
 
 void do_toggle_bidir(EditState *s)
@@ -1398,7 +1459,7 @@ void display_mode_line(EditState *s)
         if (!s->hex_mode) {
             eb_get_pos(s->b, &line_num, &col_num, s->offset);
             q += sprintf(q, "L%d--C%d--%s", 
-                         line_num + 1, col_num, charset_str[s->b->charset]);
+                         line_num + 1, col_num, s->b->charset->name);
             if (s->bidir) {
                 q += sprintf(q, "--%s", s->cur_rtl ? "RTL" : "LTR");
             }
@@ -1599,6 +1660,21 @@ void do_set_display_size(EditState *s, int w, int h)
     }
 }
 
+void do_set_system_font(EditState *s, const char *qe_font_name, 
+                        const char *system_fonts)
+{
+    int font_type;
+
+    font_type = css_get_enum(qe_font_name, "fixed,serif,sans");
+    if (font_type < 0) {
+        put_status(s, "Invalid qemacs font");
+        return;
+    }
+    pstrcpy(qe_state.system_fonts[font_type], sizeof(qe_state.system_fonts[0]),
+            system_fonts);
+}
+
+
 void display_init(DisplayState *s, EditState *e, enum DisplayType do_disp)
 {
     QEFont *font;
@@ -1763,6 +1839,7 @@ static void flush_line(DisplayState *s,
             get_style(e, &default_style, 0);
             x = e->xleft;
             y = e->ytop + s->y;
+
             /* first display background rectangles */
             if (x_start > 0) {
                 fill_rectangle(screen, x, y, 
@@ -1902,7 +1979,7 @@ static void flush_fragment(DisplayState *s)
     QEStyleDef style;
     QEFont *font;
     unsigned int char_to_glyph_pos[MAX_WORD_SIZE];
-    int nb_glyphs, dst_max_size;
+    int nb_glyphs, dst_max_size, ascent, descent;
 
     if (s->fragment_index == 0)
         return;
@@ -1954,6 +2031,8 @@ static void flush_fragment(DisplayState *s)
     font = select_font(screen, 
                        style.font_style, style.font_size);
     j = s->line_index;
+    ascent = font->ascent;
+    descent = font->descent;
     if (s->line_chars[j] == '\t') {
         int x1;
         /* special case for TAB */
@@ -1963,9 +2042,16 @@ static void flush_fragment(DisplayState *s)
         s->line_chars[j] = ' ';
         s->line_char_widths[j] = w;
     } else {
+        /* XXX: use text metrics for full fragment */
         w = 0;
         for(i=0;i<nb_glyphs;i++) {
-            s->line_char_widths[j] = glyph_width(screen, font, s->line_chars[j]);
+            QECharMetrics metrics;
+            text_metrics(screen, font, &metrics, &s->line_chars[j], 1);
+            if (metrics.font_ascent > ascent)
+                ascent = metrics.font_ascent;
+            if (metrics.font_descent > descent)
+                descent = metrics.font_descent;
+            s->line_char_widths[j] = metrics.width;
             w += s->line_char_widths[j];
             j++;
         }
@@ -1978,8 +2064,8 @@ static void flush_fragment(DisplayState *s)
     frag->len = nb_glyphs;
     frag->embedding_level = s->last_embedding_level;
     frag->style = style_index;
-    frag->ascent = font->ascent;
-    frag->descent = font->descent;
+    frag->ascent = ascent;
+    frag->descent = descent;
     frag->dummy = 0;
 
     s->line_index += nb_glyphs;
@@ -2061,12 +2147,13 @@ int display_char_bidir(DisplayState *s, int offset1, int offset2,
                        int embedding_level, int ch)
 {
     int space, style, istab;
+    EditState *e;
 
     style = (ch >> STYLE_SHIFT);
 
     /* special code to colorize block */
-    if (qe_state.colorize_selection) {
-        EditState *e = s->edit_state;
+    e = s->edit_state;
+    if (e->show_selection) {
         int mark = e->b->mark;
         int offset = e->offset;
         
@@ -2446,7 +2533,7 @@ int text_display(EditState *s, DisplayState *ds, int offset)
                 /* currently, we cannot display these chars */
                 display_printf(ds, offset0, offset, "\\U%08x", c);
             } else if ((c >= 128 && c < 128 + 32) ||
-                       (s->screen->charset != CHARSET_UTF8 && c >= 256)) {
+                       (s->screen->charset != &charset_utf8 && c >= 256)) {
                 display_printf(ds, offset0, offset, "\\u%04x", c);
             } else {
                 if (char_index < colored_nb_chars)
@@ -3658,7 +3745,7 @@ void do_load1(EditState *s, const char *filename1, int kill_buffer)
     }
 
     /* autodetect buffer charset */
-    b->charset = detect_charset(buf, len);
+    eb_set_charset(b, detect_charset(buf, len));
 
     /* switch to the newly created buffer */
     switch_to_buffer(s, b);
@@ -3934,7 +4021,7 @@ void do_isearch(EditState *s, int dir)
         for(i=0;i<pos;i++) {
             v = search_string[i];
             if (!(v & FOUND_TAG)) {
-                uq += unicode_to_charset(uq, v, CHARSET_UTF8);
+                uq = utf8_encode(uq, v);
             }
         }
         *uq = '\0';
@@ -4771,17 +4858,21 @@ int check_motion_target(EditState *s)
 /* remove temporary selection colorization and selection area */
 static void save_selection(void)
 {
+    QEmacsState *qs = &qe_state;
     EditState *e;
-    
-    if (qe_state.colorize_selection) {
-        qe_state.colorize_selection = 0;
-        if (motion_type == MOTION_TEXT) {
-            motion_type = MOTION_NONE;
-            e = motion_target;
-            if (!check_motion_target(e))
-                return;
-            do_kill_region(e, 0);
-        }
+    int selection_showed;
+
+    selection_showed = 0;
+    for(e = qs->first_window; e != NULL; e = e->next_window) {
+        selection_showed |= e->show_selection;
+        e->show_selection = 0;
+    }
+    if (selection_showed && motion_type == MOTION_TEXT) {
+        motion_type = MOTION_NONE;
+        e = motion_target;
+        if (!check_motion_target(e))
+            return;
+        do_kill_region(e, 0);
     }
 }
 
@@ -4870,7 +4961,7 @@ void mouse_event(QEEvent *ev)
             {
                 EditState *e = motion_target;
                 if (!check_motion_target(e)) {
-                    qe_state.colorize_selection = 0;
+                    e->show_selection = 0;
                     motion_type = MOTION_NONE;
                 } else {
                     /* put a mark if first move */
@@ -4881,7 +4972,7 @@ void mouse_event(QEEvent *ev)
                         motion_x = 1;
                     }
                     /* highlight selection */
-                    qe_state.colorize_selection = 1;
+                    e->show_selection = 1;
                     if (mouse_x >= e->xleft && mouse_x < e->xleft + e->width &&
                         mouse_y >= e->ytop && mouse_y < e->ytop + e->height) {
                             /* if inside the buffer, then update cursor 
@@ -5060,6 +5151,22 @@ ModeDef text_mode = {
 ModeDef minibuffer_mode;
 
 #include "qeconfig.h"
+
+/* find a resource file */
+int find_resource_file(char *path, int path_size, const char *pattern)
+{
+    FindFileState *ffs;
+    int ret;
+
+    ffs = find_file_open(qe_state.res_path, pattern);
+    if (!ffs)
+        return -1;
+    ret = find_file_next(ffs, path, path_size);
+
+    find_file_close(ffs);
+
+    return ret;
+}
 
 /******************************************************/
 /* config file parsing */

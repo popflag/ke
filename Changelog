@@ -1,3 +1,24 @@
+version 0.3pre12:
+
+- added C-x C-x.
+- XML/HTML/CSS2: many bug fixes, improved inline formatting quality.
+- improved DocBook support.
+- (re)activated full bidi handling in HTML/CSS2 mode. Added support
+  for RLO/LRO/RLE/LRO/PDF and associated CSS properties. Added
+  'bidi-mode' CSS property for bidi algorithm testing.
+- added documentation in qe-doc.html.
+- added 'set-system-font' configuration command (see config.eg) and
+  added font fallback support if unknown chars in current font.
+- new charset system. Added fully supported 'C-x RET f' to select
+  buffer charset (without modifying the actual buffer content) and
+  'convert-buffer-file-coding-system' to convert the charset of a
+  buffer to another charset (modify the buffer content).
+- added many common charsets including ISO-8859-x, shift JIS and
+  EUC-JP.
+- added double buffer for x11 display.
+- (re)activated FBF font renderer for standalone versions.
+- added test tool html2png.
+
 version 0.3pre11:
 
 - center display on cursor for isearch & replace. Repost key for

@@ -217,22 +217,6 @@ const char *pathname(char *buf, int buf_size, const char *filename)
     return buf;
 }
 
-/* find a resource file */
-int find_resource_file(char *path, int path_size, const char *pattern)
-{
-    FindFileState *ffs;
-    int ret;
-
-    ffs = find_file_open(qe_state.res_path, pattern);
-    if (!ffs)
-        return -1;
-    ret = find_file_next(ffs, path, path_size);
-
-    find_file_close(ffs);
-
-    return ret;
-}
-
 /* copy a string and truncate it. */
 char *pstrcpy(char *buf, int buf_size, const char *s)
 {
@@ -247,6 +231,27 @@ char *pstrcpy(char *buf, int buf_size, const char *s)
             if (c == '\0')
                 break;
             *q++ = c;
+        }
+        *q = '\0';
+    }
+    return buf;
+}
+
+/* copy the nth first char of a string and truncate it. */
+char *pstrncpy(char *buf, int buf_size, const char *s, int len)
+{
+    char *q, *q_end;
+    int c;
+
+    if (buf_size > 0) {
+        q = buf;
+        q_end = buf + buf_size - 1;
+        while (q < q_end && len > 0) {
+            c = *s++;
+            if (c == '\0')
+                break;
+            *q++ = c;
+            len--;
         }
         *q = '\0';
     }
@@ -430,7 +435,7 @@ static int strtokey1(const char *p)
             n = 1;
         return KEY_F1 + n - 1;
     }
-    return charset_to_unicode(p, CHARSET_UTF8);
+    return utf8_decode(&p);;
 }
 
 int strtokey(const char **pp)
@@ -476,8 +481,22 @@ void keytostr(char *buf, int buf_size, int key)
     } else if (key >= KEY_F1 && key <= KEY_F12) {
         snprintf(buf, buf_size, "F%d", key - KEY_F1 + 1);
     } else {
-        unicode_to_charset(buf, key, CHARSET_UTF8);
+        char *q;
+        q = utf8_encode(buf, key);
+        *q = '\0';
     }
+}
+
+int to_hex(int key)
+{
+    if (key >= '0' && key <= '9')
+        return key - '0';
+    else if (key >= 'a' && key <= 'f')
+        return key - 'a' + 10;
+    else if (key >= 'A' && key <= 'F')
+        return key - 'A' + 10;
+    else
+        return -1;
 }
 
 typedef struct ColorDef {
@@ -594,7 +613,8 @@ int css_get_font_family(const char *str)
         !strcasecmp(str, "times"))
         v = QE_FAMILY_SERIF;
     else if (!strcasecmp(str, "sans") ||
-             !strcasecmp(str, "arial"))
+             !strcasecmp(str, "arial") ||
+             !strcasecmp(str, "helvetica"))
         v = QE_FAMILY_SANS;
     else if (!strcasecmp(str, "fixed") ||
              !strcasecmp(str, "monospace") ||
@@ -705,5 +725,10 @@ void css_strtolower(char *buf, int buf_size)
     while (*buf) {
         *buf++ = tolower(*buf);
     }
+}
+
+void umemmove(unsigned int *dest, unsigned int *src, int len)
+{
+    memmove(dest, src, len * sizeof(unsigned int));
 }
 

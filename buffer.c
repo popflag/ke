@@ -442,6 +442,8 @@ EditBuffer *eb_new(const char *name, int flags)
     b->next = qs->first_buffer;
     qs->first_buffer = b;
 
+    eb_set_charset(b, &charset_8859_1);
+    
     /* add mark move callback */
     eb_add_callback(b, eb_offset_callback, &b->mark);
     return b;
@@ -718,37 +720,49 @@ void do_undo(EditState *s)
 /************************************************************/
 /* line related functions */
 
+void eb_set_charset(EditBuffer *b, QECharset *charset)
+{
+    if (b->charset) {
+        charset_decode_close(&b->charset_state);
+    }
+    b->charset = charset;
+    charset_decode_init(&b->charset_state, charset);
+}
+
+/* XXX: change API to go faster */
 int eb_nextc(EditBuffer *b, int offset, int *next_ptr)
 {
-    u8 buf[10];
-    int ch, len;
+    u8 buf[MAX_CHAR_BYTES], *p;
+    int ch;
 
     if (offset >= b->total_size) {
         offset = b->total_size;
         ch = '\n';
     } else {
-        eb_read(b, offset++, buf, 1);
-        len = charset_length(buf[0], b->charset) - 1;
-        if (len > 0) {
-            if ((offset + len) > b->total_size) {
-                ch = buf[0];
-                goto the_end;
-            }
-            eb_read(b, offset, buf + 1, len);
-            offset += len;
+        eb_read(b, offset, buf, 1);
+        
+        /* we use directly the charset conversion table to go faster */
+        ch = b->charset_state.table[buf[0]];
+        offset++;
+        if (ch == ESCAPE_CHAR) {
+            eb_read(b, offset, buf + 1, MAX_CHAR_BYTES - 1);
+            p = buf;
+            ch = b->charset_state.decode_func(&b->charset_state, 
+                                              (const u8 **)&p);
+            offset += (p - buf) - 1;
         }
-        ch = charset_to_unicode(buf, b->charset);
     }
- the_end:
     if (next_ptr)
         *next_ptr = offset;
     return ch;
 }
 
+/* XXX: only UTF8 charset is supported */
+/* XXX: suppress that */
 int eb_prevc(EditBuffer *b, int offset, int *prev_ptr)
 {
     int ch;
-    u8 buf[10], *q;
+    u8 buf[MAX_CHAR_BYTES], *q;
 
     if (offset <= 0) {
         offset = 0;
@@ -759,7 +773,7 @@ int eb_prevc(EditBuffer *b, int offset, int *prev_ptr)
         offset--;
         q = buf + sizeof(buf) - 1;
         eb_read(b, offset, q, 1);
-        if (b->charset == CHARSET_UTF8) {
+        if (b->charset == &charset_utf8) {
             while (*q >= 0x80 && *q < 0xc0) {
                 if (offset == 0 || q == buf) {
                     /* error : take only previous char */
@@ -771,7 +785,7 @@ int eb_prevc(EditBuffer *b, int offset, int *prev_ptr)
                 q--;
                 eb_read(b, offset, q, 1);
             }
-            ch = charset_to_unicode(q, b->charset);
+            ch = utf8_decode((const char **)&q);
         } else {
             ch = *q;
         }
@@ -783,10 +797,11 @@ int eb_prevc(EditBuffer *b, int offset, int *prev_ptr)
 }
 
 /* return the number of lines and column position for a buffer */
-static void get_pos(u8 *buf, int size, int *line_ptr, int *col_ptr, int charset)
+static void get_pos(u8 *buf, int size, int *line_ptr, int *col_ptr, 
+                    CharsetDecodeState *s)
 {
     u8 *p, *p1, *lp;
-    int line, len, col;
+    int line, len, col, ch;
 
     line = 0;
     p = buf;
@@ -800,14 +815,18 @@ static void get_pos(u8 *buf, int size, int *line_ptr, int *col_ptr, int charset)
         lp = p;
         line++;
     }
-    /* now compute number of chars (potential problem if out of block,
-       but for UTF8 it works) */
+    /* now compute number of chars (XXX: potential problem if out of
+       block, but for UTF8 it works) */
     col = 0;
     while (lp < p1) {
-        len = charset_length(*lp, charset);
-        if (len == 0)
-            len = 1;
-        lp += len;
+        ch = s->table[*lp];
+        if (ch == ESCAPE_CHAR) {
+            /* XXX: utf8 only is handled */
+            len = utf8_length[*lp];
+            lp += len;
+        } else {
+            lp++;
+        }
         col++;
     }
     *line_ptr = line;
@@ -828,7 +847,8 @@ int eb_goto_pos(EditBuffer *b, int line1, int col1)
     while (p < p_end) {
         if (!(p->flags & PG_VALID_POS)) {
             p->flags |= PG_VALID_POS;
-            get_pos(p->data, p->size, &p->nb_lines, &p->col, b->charset);
+            get_pos(p->data, p->size, &p->nb_lines, &p->col, 
+                    &b->charset_state);
         }
         line2 = line + p->nb_lines;
         if (p->nb_lines)
@@ -877,7 +897,8 @@ int eb_get_pos(EditBuffer *b, int *line_ptr, int *col_ptr, int offset)
             break;
         if (!(p->flags & PG_VALID_POS)) {
             p->flags |= PG_VALID_POS;
-            get_pos(p->data, p->size, &p->nb_lines, &p->col, b->charset);
+            get_pos(p->data, p->size, &p->nb_lines, &p->col, 
+                    &b->charset_state);
         }
         line += p->nb_lines;
         if (p->nb_lines)
@@ -886,7 +907,8 @@ int eb_get_pos(EditBuffer *b, int *line_ptr, int *col_ptr, int offset)
         offset -= p->size;
         p++;
     }
-    get_pos(p->data, offset, &line1, &col1, b->charset);
+    get_pos(p->data, offset, &line1, &col1, 
+            &b->charset_state);
     line += line1;
     if (line1)
         col = 0;
@@ -900,12 +922,12 @@ int eb_get_pos(EditBuffer *b, int *line_ptr, int *col_ptr, int offset)
 /************************************************************/
 /* char offset computation */
 
-static int get_chars(u8 *buf, int size, int charset)
+static int get_chars(u8 *buf, int size, QECharset *charset)
 {
     int nb_chars, c;
     u8 *buf_end, *buf_ptr;
 
-    if (charset != CHARSET_UTF8)
+    if (charset != &charset_utf8)
         return size;
 
     nb_chars = 0;
@@ -919,12 +941,12 @@ static int get_chars(u8 *buf, int size, int charset)
     return nb_chars;
 }
 
-static int goto_char(u8 *buf, int pos, int charset)
+static int goto_char(u8 *buf, int pos, QECharset *charset)
 {
     int nb_chars, c;
     u8 *buf_ptr;
 
-    if (charset != CHARSET_UTF8)
+    if (charset != &charset_utf8)
         return pos;
 
     nb_chars = 0;
@@ -948,7 +970,7 @@ int eb_goto_char(EditBuffer *b, int pos)
     int offset;
     Page *p, *p_end;
 
-    if (b->charset != CHARSET_UTF8) {
+    if (b->charset != &charset_utf8) {
         offset = pos;
         if (offset > b->total_size)
             offset = b->total_size;
@@ -981,7 +1003,8 @@ int eb_get_char_offset(EditBuffer *b, int offset)
     int pos;
     Page *p, *p_end;
 
-    if (b->charset != CHARSET_UTF8) {
+    /* if no decoding function in charset, it means it is 8 bit only */
+    if (b->charset_state.decode_func == NULL) {
         pos = offset;
         if (pos > b->total_size)
             pos = b->total_size;

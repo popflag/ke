@@ -37,6 +37,10 @@ CONFIG_DOCBOOK=y
 # Define CONFIG_WIN32 to test windows compiling
 #
 #CONFIG_WIN32=y
+#
+# Define CONFIG_PNG_OUTPUT to output PNG in the html2png tool
+#
+CONFIG_PNG_OUTPUT=y
 
 HOST_CC=gcc
 CC=$(HOST_CC)
@@ -63,6 +67,7 @@ CONFIG_ALL_MODES=
 CONFIG_UNICODE_JOIN=
 CONFIG_ALL_KMAPS=
 CONFIG_HTML=
+CONFIG_DOCBOOK=
 DEFINES+=-DCONFIG_TINY
 endif
 
@@ -75,7 +80,12 @@ CONFIG_DLL=
 EXE=.exe
 endif
 
-QE_VERSION=0.3pre11
+ifdef CONFIG_PNG_OUTPUT
+DEFINES+=-DCONFIG_PNG_OUTPUT
+HTMLTOPPM_LIBS+= -lpng
+endif
+
+QE_VERSION=0.3pre12
 
 DEFINES+=-DQE_VERSION=\"$(QE_VERSION)\"
 
@@ -95,10 +105,17 @@ LIBS+=-ldl
 LDFLAGS+=-Wl,-E
 endif
 
+TARGETS+=qe$(EXE) qe-doc.html
+
 OBJS=qe.o charset.o buffer.o \
      input.o unicode_join.o display.o util.o hex.o list.o
 ifndef CONFIG_WIN32
 OBJS+= tty.o 
+endif
+
+# more charsets if needed
+ifndef CONFIG_TINY
+OBJS+=charsetmore.o charset_table.o 
 endif
 
 ifdef CONFIG_ALL_MODES
@@ -108,17 +125,23 @@ OBJS+= shell.o dired.o
 endif
 endif
 
+# currently not used in qemacs
+ifdef CONFIG_CFB
+OBJS+= libfbf.o fbfrender.o cfb.o fbffonts.o
+endif
+
 ifdef CONFIG_X11
 OBJS+= x11.o
 ifdef CONFIG_XFT
 DEFINES+= -DCONFIG_XFT
 LIBS+=-lXft
 endif
-LIBS+= -L/usr/X11R6/lib -lX11
+LIBS+= -L/usr/X11R6/lib -lXext -lX11
 endif
 
 ifdef CONFIG_HTML
-OBJS+=css.o cssparse.o html.o default_style.o
+OBJS+=css.o cssparse.o xmlparse.o html.o html_style.o
+TARGETS+=html2png
 endif
 
 ifdef CONFIG_DOCBOOK
@@ -129,15 +152,8 @@ ifdef CONFIG_UNICODE_JOIN
 OBJS+= arabic.o indic.o qfribidi.o unihex.o
 endif
 
-ifdef CONFIG_FB
-# not terminated yet
-OBJS+= cfb.o
-endif
-
 # must be the last object
 OBJS+= qeend.o
-
-TARGETS=qe$(EXE)
 
 all: $(TARGETS)
 
@@ -157,6 +173,8 @@ css.o: css.c css.h qfribidi.h cssid.h
 
 cssparse.o: cssparse.c css.h cssid.h
 
+xmlparse.o: xmlparse.c css.h cssid.h
+
 charset.o: charset.c qe.h
 
 buffer.o: buffer.c qe.h
@@ -165,18 +183,26 @@ tty.o: tty.c qe.h
 
 qfribidi.o: qfribidi.c qfribidi.h
 
+cfb.o: cfb.c cfb.h fbfrender.h
+
+fbfrender.o: fbfrender.c fbfrender.h libfbf.h
+
+html2png.o: html2png.c css.h qe.h
+
 %.o : %.c
 	$(CC) $(DEFINES) $(CFLAGS) -o $@ -c $<
 
 clean:
-	rm -f *.o *~ TAGS gmon.out core \
-           qe qe_g qe.exe qfribidi kmaptoqe ligtoqe csstoqe
+	rm -f *.o *~ TAGS gmon.out core libqhtml/*.o libqhtml/*~ \
+           qe qe_g qe.exe qfribidi kmaptoqe ligtoqe csstoqe \
+           html2png fbftoqe fbffonts.c
 
-install: qe qe.1
+install: qe qe.1 kmaps ligatures html2png
 	install -m 755 qe $(prefix)/bin
 	mkdir -p $(prefix)/share/qe
 	install kmaps ligatures $(prefix)/share/qe
 	install qe.1 $(prefix)/man/man1
+	install -m 755 -s html2png $(prefix)/bin
 
 TAGS: force
 	etags *.[ch]
@@ -189,18 +215,27 @@ force:
 
 FILES=Changelog COPYING README TODO qe.1 config.eg \
 Makefile qe.tcc qemacs.spec \
-cfb.h hex.c charset.c html.c qe.c htmlent.h qe.h tty.c \
-css.c cssid.h indic.c unicode_join.c css.h input.c qeconfig.h \
-cssparse.c qeend.c unihex.c arabic.c csstoqe.c kmaptoqe.c util.c \
-bufed.c default_style.c qestyles.h x11.c buffer.c ligtoqe.c \
-qfribidi.c clang.c xml.c dired.c list.c qfribidi.h cfb.c \
+hex.c charset.c qe.c qe.h tty.c \
+css.c cssid.h cssparse.c xmlparse.c htmlent.h html.c \
+indic.c unicode_join.c css.h input.c qeconfig.h \
+qeend.c unihex.c arabic.c csstoqe.c kmaptoqe.c util.c \
+bufed.c html_style.c qestyles.h x11.c buffer.c ligtoqe.c \
+qfribidi.c clang.c xml.c dired.c list.c qfribidi.h html2png.c \
+charsetmore.c charset_table.c cptoqe.c \
+libfbf.c fbfrender.c cfb.c fbftoqe.c libfbf.h fbfrender.h cfb.h \
 display.c mpeg.c shell.c \
 docbook.c docbook.css docbook_style.c \
-unifont.lig kmaps default_style.css xterm-146-dw-patch \
-ligatures \
+unifont.lig kmaps html.css xterm-146-dw-patch \
+ligatures qe-doc.texi qe-doc.html \
 tests/HELLO.txt tests/TestPage.txt tests/test-hebrew \
 tests/test-capital-rtl tests/test-capital-rtl.ref \
-plugin-example/Makefile  plugin-example/my_plugin.c
+tests/testbidi.html \
+plugin-example/Makefile  plugin-example/my_plugin.c \
+fonts/fixed10.fbf  fonts/fixed12.fbf  fonts/fixed13.fbf  fonts/fixed14.fbf \
+fonts/helv10.fbf   fonts/helv12.fbf   fonts/helv14.fbf   fonts/helv18.fbf \
+fonts/helv24.fbf   fonts/helv8.fbf    fonts/times10.fbf  fonts/times12.fbf \
+fonts/times14.fbf  fonts/times18.fbf  fonts/times24.fbf  fonts/times8.fbf \
+fonts/unifont.fbf
 
 FILE=qemacs-$(QE_VERSION)
 FILES:=$(addprefix $(FILE)/,$(FILES))
@@ -223,8 +258,8 @@ qfribidi: qfribidi.c
 csstoqe: csstoqe.c
 	$(HOST_CC) $(CFLAGS) -o $@ $<
 
-default_style.c: default_style.css csstoqe
-	./csstoqe qe_default_style_sheet < $< > $@
+html_style.c: html.css csstoqe
+	./csstoqe html_style < $< > $@
 
 docbook_style.c: docbook.css csstoqe
 	./csstoqe docbook_style < $< > $@
@@ -235,11 +270,13 @@ docbook_style.c: docbook.css csstoqe
 ligtoqe: ligtoqe.c
 	$(HOST_CC) $(CFLAGS) -o $@ $<
 
+ifdef BUILD_ALL
 ligatures: unifont.lig ligtoqe
 	./ligtoqe unifont.lig $@
+endif
 
 #
-# Only useful if you want to build your own maps from yudit maps
+# Key maps build (Only useful if you want to build your own maps from yudit maps)
 #
 KMAPS=Arabic.kmap ArmenianEast.kmap ArmenianWest.kmap Chinese-CJ.kmap \
       Cyrillic.kmap Czech.kmap DE-RU.kmap Danish.kmap Dutch.kmap \
@@ -255,5 +292,60 @@ KMAPS:=$(addprefix $(KMAPS_DIR)/, $(KMAPS))
 kmaptoqe: kmaptoqe.c
 	$(CC) $(CFLAGS) -o $@ $<
 
+ifdef BUILD_ALL
 kmaps: kmaptoqe $(KMAPS)
 	./kmaptoqe $@ $(KMAPS)
+endif
+
+#
+# Code pages (only useful to add your own code pages)
+#
+CP=8859_2.cp  cp1125.cp  cp737.cp  koi8_r.cp \
+   8859_4.cp  cp1250.cp  cp850.cp  koi8_u.cp    viscii.cp\
+   8859_13.cp  8859_5.cp  cp1251.cp  cp852.cp  mac_lat2.cp\
+   8859_15.cp  8859_7.cp  cp1257.cp  cp866.cp  macroman.cp\
+   8859_16.cp  8859_9.cp  cp437.cp   kamen.cp  tcvn5712.cp \
+   JIS0208.TXT JIS0212.TXT
+CP:=$(addprefix cp/,$(CP))
+
+cptoqe: cptoqe.c
+	$(CC) $(CFLAGS) -o $@ $<
+
+ifdef BUILD_ALL
+charset_table.c: cptoqe $(CP)
+	./cptoqe $(CP) > $@
+endif
+
+#
+# fonts (only needed for html2png)
+#
+FONTS=fixed10.fbf fixed12.fbf fixed13.fbf fixed14.fbf\
+helv8.fbf helv10.fbf helv12.fbf helv14.fbf helv18.fbf helv24.fbf\
+times8.fbf times10.fbf times12.fbf times14.fbf times18.fbf times24.fbf\
+unifont.fbf
+FONTS:=$(addprefix fonts/,$(FONTS))
+
+fbftoqe: fbftoqe.c
+	$(CC) $(CFLAGS) -o $@ $<
+
+fbffonts.c: fbftoqe $(FONTS)
+	./fbftoqe $(FONTS) > $@
+
+#
+# html2png tool (XML/HTML/CSS2 renderer test tool)
+#
+OBJS=css.o cssparse.o xmlparse.o html_style.o util.o \
+     arabic.o indic.o qfribidi.o \
+     display.o unicode_join.o charset.o charsetmore.o charset_table.o \
+     libfbf.o fbfrender.o cfb.o fbffonts.o
+
+html2png: html2png.o $(OBJS)
+	$(HOST_CC) $(LDFLAGS) -o $@ $^ $(HTMLTOPPM_LIBS)
+
+# autotest target
+test:
+	make -C tests test
+
+# documentation
+qe-doc.html: qe-doc.texi
+	texi2html -monolithic -number $<

@@ -1,39 +1,51 @@
 General TODO:
 ------------
-- selection highlight in only one window
+- wheel mode in CSS display.
+- shell segfault with C-o.
 - bufed segfault
 - improve speed of text renderer / improve truncate mode (merge some
   good parts with CSS renderer ?). Suppress CRC hack (not reliable).
 - add custom memory handling functions.
+- add C-x C-l | C-x C-u M-l M-u 
+- charset: add missing encoding functions
 
 C TODO:
 ------
-- java/javascript/c++ colorization
 - add TAGS support:
   * recursive search of QTAGS file.
   * C decl parser
   * man like mode 
   * global QTAGS file indexed with global includes
+- see if java/javascript/c++ is OK.
 
 HTML TODO:
 ---------
 
-- find a way to free content/content_alt. increment/reset CSS2
-  counters in correct order.
+- OPTIMIZE eb_nextc et al or always duplicate box content (big speed
+  improvement).
 
-- finish layout: reactivate bidir and merge min/max compute.
+- polish end of line offset/cursor displacement support.
 
-- find slashdot <CITE> bug
+- handle implicit TR
 
-- OPTIMIZE eb_nextc et al (big speed improvement).
+- add file referencing (<?xml-stylesheet type="text/css" href="xxx"?>,
+  <link>, etc...)
 
-- polish end of line offset support.
+- fix LI numbering with VALUE attribute (cannot use CSS). Verify
+  counter-reset semantics.
 
-- store absolute pos in each box.
+- (z-index) floats must be displayed after all other stuff.
 
-Ideas:
+- <NOBR> is sometimes incorrect.
+
+- more font style synthesis in html2ppm.
+
+- add xml CDATA parsing
+
+Ideas
 -----
 
+- vi mode.
 - vertical scroll bar
 - better Makefile (select modes)
 - add auto close buffer flag (for list mode)

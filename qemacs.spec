@@ -6,13 +6,13 @@ Summary: qemacs (qe) - a small editor with some special features
 Name: %{name}
 Version: %{version}
 Release: %{release}
-Source0: http://www-stud.enst.fr/~bellard/qemacs/%{name}-%{version}.tar.gz
+Source0: http://fabrice.bellard.free.fr/qemacs/%{name}-%{version}.tar.gz
 #Patch0: qemacs-0.2-makefile.patch
 Copyright: LGPL
 Group: Editors
 BuildRoot: %{_tmppath}/%{name}-buildroot
 Prefix: %{_prefix}
-URL: http://www-stud.enst.fr/~bellard/qemacs/
+URL: http://fabrice.bellard.free.fr/qemacs/
 
 # for the character maps:
 #BuildRequires: yudit

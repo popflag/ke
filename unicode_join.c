@@ -130,6 +130,13 @@ static int unicode_ligature(unsigned int *buf_out,
     q = buf_out;
     for(i=0;i<len;) {
         l1 = buf[i];
+        /* eliminate invisible chars */
+        if (l1 >= 0x202a && l1 <= 0x202e) {
+            /* LRE, RLE, PDF, RLO, LRO */
+            pos_L_to_V[i] = q - buf_out;
+            i++;
+            goto found;
+        }
         /* fast test to eliminate common cases */
         if (i == (len - 1))
             goto nolig;

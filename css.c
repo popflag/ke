@@ -36,8 +36,13 @@ static void css_counter_str(char *text, int text_size,
                             int index, int list_style_type, int adjust);
 
 #define CSSDEF(str, ident, inherited, type) \
-  { str, (int)&((CSSState *)0)->ident, \
+  { str, (int)&((CSSState *)0)->ident, CSS_STORAGE_INT, \
     type | (inherited ? CSS_TYPE_INHERITED : 0) },
+
+#define CSSDEF1(str, ident, inherited, type, storage) \
+  { str, (int)&((CSSState *)0)->ident, storage, \
+    type | (inherited ? CSS_TYPE_INHERITED : 0) },
+#define CSSUNDEF(str)
 
 const CSSPropertyDef css_properties[NB_PROPERTIES] = {
     CSSDEF("display\0inline,block,table,table-row,table-row-group,table-header-group,table-footer-group,table-column,table-column-group,table-cell,table-caption,list-item,marker,inline-block,inline-table,none", 
@@ -52,11 +57,11 @@ const CSSPropertyDef css_properties[NB_PROPERTIES] = {
     CSSDEF("font-style\0normal,italic,oblique", font_style, 1, CSS_TYPE_ENUM)
     CSSDEF("font-weight\0normal,bold,bolder,lighter", font_weight, 1, CSS_TYPE_ENUM)
     CSSDEF("font-size\0xx-small,x-small,small,medium,large,x-large,xx-large,smaller,larger", font_size, 1, CSS_TYPE_LENGTH | CSS_TYPE_ENUM)
-    CSSDEF("text-decoration\0none,underline", text_decoration, 1, CSS_TYPE_ENUM)
+    CSSDEF("text-decoration\0none,underline,line-through", text_decoration, 1, CSS_TYPE_ENUM)
     CSSDEF("text-align\0left,right,center,justify", text_align, 1, CSS_TYPE_ENUM)
     CSSDEF("width", width, 0, CSS_TYPE_LENGTH | CSS_TYPE_AUTO)
     CSSDEF("height", height, 0, CSS_TYPE_LENGTH | CSS_TYPE_AUTO)
-    CSSDEF("unicode-bidi\0normal,embed,override", unicode_bidi, 0, CSS_TYPE_ENUM)
+    CSSDEF("unicode-bidi\0normal,embed,bidi-override", unicode_bidi, 0, CSS_TYPE_ENUM)
 
     CSSDEF("border-width", border, 0, CSS_TYPE_LENGTH | CSS_TYPE_FOUR)
     CSSDEF("border-left-width", border.x1, 0, CSS_TYPE_LENGTH)
@@ -105,17 +110,85 @@ const CSSPropertyDef css_properties[NB_PROPERTIES] = {
     /* XXX: missing types */
     CSSDEF("line-height", line_height, 1, CSS_TYPE_LENGTH | CSS_TYPE_AUTO)
     CSSDEF("position\0static,relative,absolute,fixed", position, 0, CSS_TYPE_ENUM)
-    CSSDEF("content", content, 0, CSS_TYPE_STRING | CSS_TYPE_ATTR | 
-           CSS_TYPE_COUNTER | CSS_TYPE_ARGS)
+    CSSDEF1("content", content, 0, CSS_TYPE_STRING | CSS_TYPE_ATTR | 
+            CSS_TYPE_COUNTER | CSS_TYPE_ARGS, CSS_STORAGE_PTR)
     CSSDEF("caption-side\0top,bottom,left,right", caption_side, 1, CSS_TYPE_ENUM)
     CSSDEF("marker-offset", marker_offset, 0, CSS_TYPE_LENGTH | CSS_TYPE_AUTO)
     CSSDEF("list-style-type", list_style_type, 1, CSS_TYPE_LIST_STYLE)
     CSSDEF("column-span", column_span, 0, CSS_TYPE_INTEGER)
     CSSDEF("row-span", row_span, 0, CSS_TYPE_INTEGER)
-    CSSDEF("content-alt", content_alt, 0, CSS_TYPE_STRING)
+    CSSDEF1("content-alt", content_alt, 0, CSS_TYPE_STRING, CSS_STORAGE_PTR)
     CSSDEF("list-style-position\0outside,inside", list_style_position, 1, CSS_TYPE_ENUM)
-    CSSDEF("counter-reset\0none", border, 0, CSS_TYPE_ENUM | CSS_TYPE_INTEGER | CSS_TYPE_IDENT | CSS_TYPE_ARGS)
-    CSSDEF("counter-increment\0none", border, 0, CSS_TYPE_ENUM | CSS_TYPE_INTEGER | CSS_TYPE_IDENT | CSS_TYPE_ARGS)
+    CSSDEF1("counter-reset\0none", counter_reset, 0, CSS_TYPE_ENUM | CSS_TYPE_INTEGER | CSS_TYPE_IDENT | CSS_TYPE_ARGS, CSS_STORAGE_PTR)
+    CSSDEF1("counter-increment\0none", counter_increment, 0, CSS_TYPE_ENUM | CSS_TYPE_INTEGER | CSS_TYPE_IDENT | CSS_TYPE_ARGS, CSS_STORAGE_PTR)
+    CSSDEF("bidi-mode\0normal,test", bidi_mode, 1, CSS_TYPE_ENUM)
+    CSSDEF("left", left, 0, CSS_TYPE_LENGTH | CSS_TYPE_AUTO)
+    CSSDEF("top", top, 0, CSS_TYPE_LENGTH | CSS_TYPE_AUTO)
+    CSSDEF("right", right, 0, CSS_TYPE_LENGTH | CSS_TYPE_AUTO)
+    CSSDEF("bottom", bottom, 0, CSS_TYPE_LENGTH | CSS_TYPE_AUTO)
+
+    /* unsupported properties. We list them to ease documentation generation */
+    CSSUNDEF("background")
+    CSSUNDEF("background-attachment")
+    CSSUNDEF("background-image")
+    CSSUNDEF("background-position")
+    CSSUNDEF("background-repeat")
+    CSSUNDEF("clip")
+    CSSUNDEF("cursor")
+    CSSUNDEF("empty-cells")
+    CSSUNDEF("font")
+    CSSUNDEF("font-size-adjust")
+    CSSUNDEF("font-stretch")
+    CSSUNDEF("font-variant")
+    CSSUNDEF("letter-spacing")
+    CSSUNDEF("list-style")
+    CSSUNDEF("list-style-image")
+    CSSUNDEF("max-height")
+    CSSUNDEF("max-width")
+    CSSUNDEF("min-height")
+    CSSUNDEF("min-width")
+    CSSUNDEF("outline")
+    CSSUNDEF("outline-color")
+    CSSUNDEF("outline-style")
+    CSSUNDEF("outline-width")
+    CSSUNDEF("quotes")
+    CSSUNDEF("text-indent")
+    CSSUNDEF("text-shadow")
+    CSSUNDEF("text-transform")
+    CSSUNDEF("word-spacing")
+    CSSUNDEF("z-index")
+    
+    /* paged media */
+    CSSUNDEF("marks")
+    CSSUNDEF("page")
+    CSSUNDEF("page-break-after")
+    CSSUNDEF("page-break-before")
+    CSSUNDEF("page-break-inside")
+    CSSUNDEF("size")
+    CSSUNDEF("orphans")
+    CSSUNDEF("widows")
+
+    /* all aural properties are unsupported */
+    CSSUNDEF("azimuth")
+    CSSUNDEF("cue")
+    CSSUNDEF("cue-after")
+    CSSUNDEF("cue-before")
+    CSSUNDEF("elevation")
+    CSSUNDEF("pause")
+    CSSUNDEF("pause-after")
+    CSSUNDEF("pause-before")
+    CSSUNDEF("pitch")
+    CSSUNDEF("pitch-range")
+    CSSUNDEF("pitch-during")
+    CSSUNDEF("richness")
+    CSSUNDEF("speak")
+    CSSUNDEF("speak-header")
+    CSSUNDEF("speak-punctuation")
+    CSSUNDEF("speak-rate")
+    CSSUNDEF("stress")
+    CSSUNDEF("voice-family")
+    CSSUNDEF("volume")
+
 };
 
 /*************************************************/
@@ -158,34 +231,15 @@ int eb_nextc1(EditBuffer *b, unsigned long *offset_ptr)
 
 int str_nextc(EditBuffer *b, unsigned long *offset_ptr)
 {
-    const unsigned char *ptr, *ptr1;
-    int ch, ch1;
-    char name[16], *q;
+    const unsigned char *ptr;
+    int ch;
 
     ptr = *(const unsigned char **)offset_ptr;
-    ch = *ptr++;
-    if (ch == '&') {
-        /* read entity */
-        ptr1 = ptr;
-        q = name;
-        for(;;) {
-            ch1 = *ptr++;
-            if (ch1 == '\0')
-                break;
-            ptr++;
-            if (ch1 == ';')
-                break;
-            *q++ = ch1;
-            if (q >= name + sizeof(name) - 1)
-                break;
-        }
-        *q = '\0';
-        ch1 = find_entity(name);
-        if (ch1 >= 0) {
-            ch = ch1;
-        } else {
-            ptr = ptr1;
-        }
+    ch = *ptr;
+    if (ch >= 128) {
+        ch = utf8_decode((const char **)&ptr);
+    } else {
+        ptr++;
     }
     *(const unsigned char **)offset_ptr = ptr;
     return ch;
@@ -218,8 +272,10 @@ const char css_idents[] =
 "\0"
 "*\0"
 #define CSSID(id) #id "\0"
+#define CSSIDSTR(id, str) str "\0"
 #include "cssid.h"
 #undef CSSID
+#undef CSSIDSTR
 "\1";
 
 static unsigned int hash_str(const char *str, unsigned int hash_size)
@@ -363,75 +419,6 @@ static int get_counter(CSSContext *s, CSSIdent counter_id)
 
 static QEFont *css_select_font(QEditScreen *screen, CSSState *props);
 
-static char *eval_content(CSSContext *s, CSSProperty *p, CSSBox *box)
-{
-    CSSPropertyValue *value;
-    CSSAttribute *attr;
-    char buf[4096]; /* XXX: make it dynamic ? */
-    char buf1[256];
-    int i, index;
-
-    buf[0] = '\0';
-    value = &p->value;
-    for(i=0;i<p->nb_values;i++) {
-        switch(value->type) {
-        case CSS_VALUE_STRING:
-            pstrcat(buf, sizeof(buf), value->u.str);
-            break;
-        case CSS_VALUE_ATTR:
-            for(attr = box->attrs; attr != NULL; attr = attr->next) {
-                if (attr->attr == value->u.attr_id) {
-                    pstrcat(buf, sizeof(buf), attr->value);
-                    break;
-                }
-            }
-            break;
-        case CSS_VALUE_COUNTER:
-            index = get_counter(s, value->u.counter.counter_id);
-            css_counter_str(buf1, sizeof(buf1), index, 
-                            value->u.counter.type, 0);
-            pstrcat(buf, sizeof(buf), buf1);
-            break;
-        }
-        value++;
-    }
-    if (buf[0] != '\0')
-        return strdup(buf);
-    else
-        return NULL;
-}
-
-static void eval_counter_update(CSSContext *s, CSSProperty *p)
-{
-    CSSPropertyValue *value = &p->value;
-    int counter_id, n, i;
-    
-    for(i=0;i<p->nb_values;) {
-        if (value->type != CSS_VALUE_IDENT)
-            break;
-        counter_id = value->u.attr_id;
-        i++;
-        value++;
-        if (p->property == CSS_counter_reset)
-            n = 0;
-        else
-            n = 1;
-        /* optional init value */
-        if (i < p->nb_values && value->type == CSS_VALUE_INTEGER) {
-            n = value->u.val;
-            i++;
-            value++;
-        }
-        if (p->property == CSS_counter_reset)
-            set_counter(s, counter_id, n);
-        else
-            incr_counter(s, counter_id, n);
-    }
-}
-
-/* ERROR ERROR ERROR ERROR: XXX: 'state' must be freed (content & content_alt) */
-/* XXX: call only once per property and in right order for
-   counter-reset/counter-increment */
 static void css_eval_property(CSSContext *s,
                               CSSState *state, 
                               CSSProperty *p, 
@@ -448,48 +435,53 @@ static void css_eval_property(CSSContext *s,
     def = &css_properties[p->property];
     ptr = (int *)((char *)state + def->struct_offset);
     if (p->value.u.val == CSS_INHERIT) {
-        *ptr = *(int *)((char *)state_parent + def->struct_offset);
-    } else if (p->property == CSS_content || 
-               p->property == CSS_content_alt) {
-        /* special handling for content (needs allocation) */
-        *(char **)ptr = eval_content(s, p, box);
-    } else if (p->property == CSS_counter_reset ||
-               p->property == CSS_counter_increment) {
-        /* XXX: should execute in another order */
-        eval_counter_update(s, p);
+        /* XXX: invalid if pointer */
+        switch(def->storage) {
+        default:
+        case CSS_STORAGE_INT:
+            *ptr = *(int *)((char *)state_parent + def->struct_offset);
+            break;
+        case CSS_STORAGE_PTR:
+            *(void **)ptr = *(void **)((char *)state_parent + def->struct_offset);
+            break;
+        }
     } else {
-        switch(p->value.type) {
-        case CSS_VALUE_COLOR:
-        case CSS_UNIT_NONE:
-        case CSS_VALUE_INTEGER:
-            *ptr = p->value.u.val;
-            break;
-        case CSS_UNIT_PIXEL:
-            /* convert from px to display pixels */
-            *ptr = (p->value.u.val * s->px_size) >> CSS_LENGTH_FRAC_BITS;
-            break;
-        case CSS_UNIT_IN:
-            /* convert from inches to display pixels */
-            *ptr = (p->value.u.val * s->dots_per_inch) >> CSS_LENGTH_FRAC_BITS;
-            break;
-        case CSS_UNIT_PERCENT:
-            val = *(int *)((char *)state_parent + def->struct_offset);
-            *ptr = (p->value.u.val * val) >> CSS_LENGTH_FRAC_BITS;
-            break;
-        case CSS_UNIT_EX:
-            /* currently, we do not use the font metrics */
-            val = (state->font_size * CSS_EX_SCALE) >> 
-                CSS_LENGTH_FRAC_BITS;
-            *ptr = (p->value.u.val * val) >> CSS_LENGTH_FRAC_BITS;
-            break;
-        case CSS_UNIT_EM:
-            /* special case for font size : inherit from parent */
-            if (p->property == CSS_font_size)
-                val = state_parent->font_size;
-            else
-                val = state->font_size;
-            *ptr = (p->value.u.val * val) >> CSS_LENGTH_FRAC_BITS;
-            break;
+        if (def->storage == CSS_STORAGE_PTR) {
+            *(void **)ptr = p;
+        } else {
+            switch(p->value.type) {
+            case CSS_VALUE_COLOR:
+            case CSS_UNIT_NONE:
+            case CSS_VALUE_INTEGER:
+                *ptr = p->value.u.val;
+                break;
+            case CSS_UNIT_PIXEL:
+                /* convert from px to display pixels */
+                *ptr = (p->value.u.val * s->px_size) >> CSS_LENGTH_FRAC_BITS;
+                break;
+            case CSS_UNIT_IN:
+                /* convert from inches to display pixels */
+                *ptr = (p->value.u.val * s->dots_per_inch) >> CSS_LENGTH_FRAC_BITS;
+                break;
+            case CSS_UNIT_PERCENT:
+                val = *(int *)((char *)state_parent + def->struct_offset);
+                *ptr = (p->value.u.val * val) >> CSS_LENGTH_FRAC_BITS;
+                break;
+            case CSS_UNIT_EX:
+                /* currently, we do not use the font metrics */
+                val = (state->font_size * CSS_EX_SCALE) >> 
+                    CSS_LENGTH_FRAC_BITS;
+                *ptr = (p->value.u.val * val) >> CSS_LENGTH_FRAC_BITS;
+                break;
+            case CSS_UNIT_EM:
+                /* special case for font size : inherit from parent */
+                if (p->property == CSS_font_size)
+                    val = state_parent->font_size;
+                else
+                    val = state->font_size;
+                *ptr = (p->value.u.val * val) >> CSS_LENGTH_FRAC_BITS;
+                break;
+            }
         }
     }
 }
@@ -511,7 +503,8 @@ static inline int attribute_match(CSSStyleSheetAttributeEntry *e,
             case CSS_ATTR_OP_SET:
                 return 1;
             case CSS_ATTR_OP_EQUAL:
-                if (!strcmp(e->value, a->value))
+                /* XXX: use global case setting, as in parsing */
+                if (!strcasecmp(e->value, a->value))
                     return 1;
                 break;
             case CSS_ATTR_OP_IN_LIST:
@@ -590,7 +583,8 @@ found:
 
 static int apply_properties(CSSContext *s, CSSIdent tag, 
                             CSSBox *box, int pelement,
-                            CSSState *state, CSSState *state_parent)
+                            CSSState *state,
+                            CSSState *state_parent)
 {
     CSSStyleSheetEntry *e;
     CSSProperty *p;
@@ -626,6 +620,72 @@ static int apply_properties(CSSContext *s, CSSIdent tag,
         e = e->hash_next;
     }
     return pelement_found;
+}
+
+static char *eval_content(CSSContext *s, CSSProperty *p, CSSBox *box)
+{
+    CSSPropertyValue *value;
+    CSSAttribute *attr;
+    char buf[4096]; /* XXX: make it dynamic ? */
+    char buf1[256];
+    int i, index;
+
+    buf[0] = '\0';
+    value = &p->value;
+    for(i=0;i<p->nb_values;i++) {
+        switch(value->type) {
+        case CSS_VALUE_STRING:
+            pstrcat(buf, sizeof(buf), value->u.str);
+            break;
+        case CSS_VALUE_ATTR:
+            for(attr = box->attrs; attr != NULL; attr = attr->next) {
+                if (attr->attr == value->u.attr_id) {
+                    pstrcat(buf, sizeof(buf), attr->value);
+                    break;
+                }
+            }
+            break;
+        case CSS_VALUE_COUNTER:
+            index = get_counter(s, value->u.counter.counter_id);
+            css_counter_str(buf1, sizeof(buf1), index, 
+                            value->u.counter.type, 0);
+            pstrcat(buf, sizeof(buf), buf1);
+            break;
+        }
+        value++;
+    }
+    if (buf[0] != '\0')
+        return strdup(buf);
+    else
+        return NULL;
+}
+
+static void eval_counter_update(CSSContext *s, CSSProperty *p)
+{
+    CSSPropertyValue *value = &p->value;
+    int counter_id, n, i;
+    
+    for(i=0;i<p->nb_values;) {
+        if (value->type != CSS_VALUE_IDENT)
+            break;
+        counter_id = value->u.attr_id;
+        i++;
+        value++;
+        if (p->property == CSS_counter_reset)
+            n = 0;
+        else
+            n = 1;
+        /* optional init value */
+        if (i < p->nb_values && value->type == CSS_VALUE_INTEGER) {
+            n = value->u.val;
+            i++;
+            value++;
+        }
+        if (p->property == CSS_counter_reset)
+            set_counter(s, counter_id, n);
+        else
+            incr_counter(s, counter_id, n);
+    }
 }
 
 /* only rules matching (box, pelement) are considered. All the pseudo
@@ -683,6 +743,18 @@ static int css_eval(CSSContext *s,
         p = p->next;
     }
     
+    /* first reset counters */
+    if (state->counter_reset)
+        eval_counter_update(s, state->counter_reset);
+    /* then increment */
+    if (state->counter_increment)
+        eval_counter_update(s, state->counter_increment);
+    /* alternate content if image (need more ideas) */
+    if (state->content_alt && 
+        box->content_type == CSS_CONTENT_TYPE_IMAGE) {
+        box->u.image.content_alt = eval_content(s, state->content_alt, box);
+    }
+
     /* border colors are set to color by default */
     for(i=0;i<4;i++) {
         if (state->border_colors[i] == COLOR_TRANSPARENT)
@@ -706,6 +778,7 @@ static void set_default_props(CSSContext *s, CSSState *props)
     props->line_height = CSS_AUTO;
 }
 
+#if 0
 /* accepts null strings */
 static inline int strcmp_null(const char *s1, const char *s2)
 {
@@ -715,6 +788,7 @@ static inline int strcmp_null(const char *s1, const char *s2)
         return strcmp(s1, s2);
     }
 }
+#endif
 
 /* hash a byte string */
 /* XXX: faster hash ? */
@@ -737,10 +811,6 @@ static unsigned int hash_props(CSSState *props)
     /* since no holes are the the structure, we can compute the hash on
        the bytes */
     h = hash_bytes(1, (unsigned char *)props, PROPS_SIZE);
-    if (props->content)
-        h = hash_bytes(h, props->content, strlen(props->content));
-    if (props->content_alt)
-        h = hash_bytes(h, props->content_alt, strlen(props->content_alt));
     return h;
 }
 
@@ -748,8 +818,7 @@ static int is_equal_props(CSSState *p1, CSSState *p2)
 {
     if (memcmp(p1, p2, PROPS_SIZE) != 0)
         return 0;
-    return !strcmp_null(p1->content, p2->content) &&
-        !strcmp_null(p1->content_alt, p2->content_alt);
+    return 1;
 }
 
 /* allocate a memory slot for 'props' which is shared with others */
@@ -772,10 +841,6 @@ static CSSState *allocate_props(CSSContext *s, CSSState *props)
         return NULL;
     s->nb_props++;
     memcpy(p, props, sizeof(CSSState));
-    if (props->content)
-        p->content = strdup(props->content);
-    if (props->content_alt)
-        p->content_alt = strdup(props->content_alt);
     *pp = p;
     p->hash_next = NULL;
     return p;
@@ -784,44 +849,70 @@ static CSSState *allocate_props(CSSContext *s, CSSState *props)
 /* free one CSSState */
 static void free_props(CSSState *props)
 {
-    free(props->content);
-    free(props->content_alt);
     free(props);
 }
 
 static int css_compute_block(CSSContext *s, CSSBox *box, 
-                             CSSState *parent_props, int *list_index_ptr);
+                             CSSState *parent_props);
 
 static CSSBox *add_before_after_box(CSSContext *s, 
                                     CSSBox *box, int pelement)
 {
     CSSState pelement_props1, *pelement_props = &pelement_props1;
     CSSBox *box1;
-    int list_index;
+    char *content;
+
     css_eval(s, pelement_props, box, pelement, box->props);
     if (!pelement_props->content) 
+        return NULL;
+    content = eval_content(s, pelement_props->content, box);
+    if (!content)
         return NULL;
     box1 = css_new_box(CSS_ID_NIL, NULL);
     if (!box1) 
         return NULL;
-    list_index = 0;
-    css_compute_block(s, box1, pelement_props, &list_index);
-    css_set_text_string(box1, pelement_props->content);
+    css_compute_block(s, box1, pelement_props);
+    
+    css_set_text_string(box1, content);
+    free(content);
+    /* XXX: make child box */
     return box1;
 }
 
-static void css_to_roman(char *buf, int buf_size, int n)
+/* NOTE: 'buf' must be large enough */
+/* XXX: find a shorter code :-) */
+static void css_to_roman(char *buf, int n)
 {
-    const static char *str1[10] = 
-    { "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X" };
-    if (n <= 0) {
-        strcpy(buf, "0");
-    } else if (n >= 1 && n <= 10) {
-        pstrcpy(buf, buf_size, str1[n-1]);
-    } else {
-        /* XXX: todo */
-        snprintf(buf, buf_size, "%d", n);
+    int n1, n10;
+    static const char roman_digits[] = "IVXLCDM";
+    const char *p;
+    char buf1[17], *q;
+
+    if (n <= 0 || n >= 4000) {
+        sprintf(buf, "%d", n);
+        return;
     }
+
+    p = roman_digits;
+    q = buf1;
+    while (n != 0) {
+        n10 = n % 10;
+        n1 = n10 % 5;
+        if (n1 == 4) {
+            *q++ = p[1 + (n10 == 9)];
+            *q++ = p[0];
+        } else {
+            while (n1--)
+                *q++ = p[0];
+            if (n10 >= 5)
+                *q++ = p[1];
+        }
+        n = n / 10;
+        p += 2;
+    }
+    while (--q >= buf1)
+        *buf++ = *q;
+    *buf = '\0';
 }
 
 /* if adjust is true, then always use zero base and increment if
@@ -852,7 +943,7 @@ static void css_counter_str(char *text, int text_size,
         goto add_dot;
     case CSS_LIST_STYLE_TYPE_LOWER_ROMAN:
     case CSS_LIST_STYLE_TYPE_UPPER_ROMAN:
-        css_to_roman(text, text_size, index + adjust);
+        css_to_roman(text, index + adjust);
     add_dot:
         if (adjust)
             pstrcat(text, text_size, ".");
@@ -867,8 +958,7 @@ static void css_counter_str(char *text, int text_size,
 }
 
 /* add a marker or an inline box to a list item box */
-static CSSBox *add_marker_box(CSSContext *s, 
-                              CSSBox *box, int *list_index_ptr)
+static CSSBox *add_marker_box(CSSContext *s, CSSBox *box)
 {
     CSSState marker_props1, *marker_props = &marker_props1, *aprops;
     CSSBox *box1;
@@ -897,7 +987,9 @@ static CSSBox *add_marker_box(CSSContext *s,
         return NULL;
     }
     box1->props = aprops;
-    index = (*list_index_ptr)++;
+
+    index = get_counter(s, CSS_ID_list_item);
+    incr_counter(s, CSS_ID_list_item, 1);
 
     css_counter_str(text, sizeof(text), 
                     index, marker_props->list_style_type, 1);
@@ -907,17 +999,26 @@ static CSSBox *add_marker_box(CSSContext *s,
         pstrcat(text, sizeof(text), " ");
     }
     css_set_text_string(box1, text);
+    if (marker_props->display == CSS_DISPLAY_MARKER) {
+        CSSBox *box2;
+        css_make_child_box(box1); /* add the inline text inside */
+        /* XXX: alloc error testing ? */
+        box2 = box1->u.child.first;
+        marker_props->display = CSS_DISPLAY_INLINE;
+        aprops = allocate_props(s, marker_props);
+        box2->props = aprops;
+    }
     return box1;
 }
 
 /* compute the CSS properties of a box */
 static int css_compute_block(CSSContext *s, CSSBox *box, 
-                             CSSState *parent_props, int *list_index_ptr)
+                             CSSState *parent_props)
 {
     CSSState *aprops;
     CSSState props1, *props = &props1;
     CSSBox *box1, *box_next, **pbox;
-    int pelement_found, list_index;
+    int pelement_found;
     CSSCounterValue *counter_stack;
 
     pelement_found = css_eval(s, props, box, 0, parent_props);
@@ -938,7 +1039,6 @@ static int css_compute_block(CSSContext *s, CSSBox *box,
 
     /* if boxes are inside, then evaluate their properties too */
     if (box->content_type == CSS_CONTENT_TYPE_CHILDS) {
-        list_index = 0;
         /* other boxes are inside: handle them */
 
         counter_stack = push_counters(s);
@@ -946,7 +1046,7 @@ static int css_compute_block(CSSContext *s, CSSBox *box,
         for(box1 = box->u.child.first; box1 != NULL; box1 = box_next) {
             /* need to take next here because of :after inserted boxes */
             box_next = box1->next;
-            if (css_compute_block(s, box1, props, &list_index) < 0)
+            if (css_compute_block(s, box1, props) < 0)
                 return -1;
         }
         
@@ -968,7 +1068,7 @@ static int css_compute_block(CSSContext *s, CSSBox *box,
            was already generated by ':before' */
         if (props->display == CSS_DISPLAY_LIST_ITEM && 
             (!box1 || box1->props->display != CSS_DISPLAY_MARKER)) {
-            box1 = add_marker_box(s, box, list_index_ptr);
+            box1 = add_marker_box(s, box);
             /* add it as first box */
             box1->next = box->u.child.first;
             box->u.child.first = box1;
@@ -1016,14 +1116,13 @@ static int css_compute_block(CSSContext *s, CSSBox *box,
 int css_compute(CSSContext *s, CSSBox *box)
 {
     CSSState props1, *default_props = &props1;
-    int ret, list_index;
+    int ret;
 
     //    css_dump(box);
     set_default_props(s, default_props);
     s->counter_stack_base = NULL;
     s->counter_stack_ptr = NULL;
-    list_index = 0;
-    ret = css_compute_block(s, box, default_props, &list_index);
+    ret = css_compute_block(s, box, default_props);
     pop_counters(s, NULL);
 
     //    printf("nb_props=%d\n", s->nb_props);
@@ -1051,6 +1150,7 @@ static void css_box_split(CSSBox *box1, int offset)
     if (!box2) 
         return;
     memset(box2, 0, sizeof(CSSBox));
+    box2->split = 1;
     box2->props = box1->props; /* same properties */
     box2->content_type = box1->content_type;
     box2->content_eol = box1->content_eol;
@@ -1076,7 +1176,7 @@ typedef struct LayoutOutput {
 typedef struct FloatBlock {
     /* absolute position of the float, including h margins */
     int x, y, width, height;
-    int float_type;
+    int float_type; /* -1 indicate that the float is not layouted yet */
     CSSBox *box;
     struct FloatBlock *next;
 } FloatBlock;
@@ -1092,38 +1192,80 @@ static int css_layout_block_min_max(CSSContext *s,
                                     int *min_width_ptr, int *max_width_ptr,
                                     CSSBox *block_box);
 
-typedef struct BidirComputeState {
+typedef struct BidirAttrState {
     CSSContext *ctx;
     TypeLink *list_end;
     TypeLink *list_ptr; /* current type pointer */
     FriBidiCharType ltype; /* last type */
     int pos; /* current char position */
-} BidirComputeState;
+} BidirAttrState;
 
-static void bidir_compute_attributes_recurse(BidirComputeState *s, CSSBox *box)
+static void bidir_compute_attributes_box(BidirAttrState *s, CSSBox *box)
 {
+    CSSState *props = box->props;
     int c, pos;
     unsigned long offset;
     TypeLink *p;
     FriBidiCharType type, ltype;
+    NextCharFunc nextc = get_nextc(box);
+    int bidi_mode;
 
-    if (box->content_type == CSS_CONTENT_TYPE_CHILDS) {
-        box = box->u.child.first;
-        while (box != NULL) {
-            bidir_compute_attributes_recurse(s, box);
-            box = box->next;
+    /* init the embedding_level to a known value to permit
+       multiple layouts */
+    box->embedding_level = 0;
+
+    pos = s->pos;
+    p = s->list_ptr;
+    ltype = s->ltype;
+
+    /* add bidi embed/override if needed */
+    if (props->unicode_bidi != CSS_UNICODE_BIDI_NORMAL) {
+        if (props->unicode_bidi == CSS_UNICODE_BIDI_EMBED) {
+            if (props->direction == CSS_DIRECTION_LTR)
+                type = FRIBIDI_TYPE_LRE;
+            else
+                type = FRIBIDI_TYPE_RLE;
+        } else {
+            if (props->direction == CSS_DIRECTION_LTR)
+                type = FRIBIDI_TYPE_LRO;
+            else
+                type = FRIBIDI_TYPE_RLO;
         }
-    } else {
-        NextCharFunc nextc = get_nextc(box);
+        if (type != ltype && p < s->list_end) {
+            p->type = type;
+            p->pos = pos;
+            p->len = 1;
+            p++;
+            ltype = type;
+        } else {
+            p[-1].len++;
+        }
+    }
 
+    if (props->display == CSS_DISPLAY_INLINE_TABLE ||
+        props->display == CSS_DISPLAY_INLINE_BLOCK) {
+        /* add a neutral type for images or inline tables */
+        type = FRIBIDI_TYPE_ON;
+        if (type != ltype && p < s->list_end) {
+            p->type = type;
+            p->pos = pos;
+            p->len = 1;
+            p++;
+            ltype = type;
+        } else {
+            p[-1].len++;
+        }
+        pos++;
+    } else {
         offset = box->u.buffer.start;
-        pos = s->pos;
-        p = s->list_ptr;
-        ltype = s->ltype;
+        bidi_mode = props->bidi_mode;
         while (offset < box->u.buffer.end) {
             c = nextc(s->ctx->b, &offset);
             pos++;
-            type = fribidi_get_type(c);
+            if (bidi_mode == CSS_BIDI_MODE_TEST) 
+                type = fribidi_get_type_test(c);
+            else
+                type = fribidi_get_type(c);
             /* if not enough room, increment last link */
             if (type != ltype && p < s->list_end) {
                 p->type = type;
@@ -1135,23 +1277,35 @@ static void bidir_compute_attributes_recurse(BidirComputeState *s, CSSBox *box)
                 p[-1].len++;
             }
         }
-        s->pos = pos;
-        s->list_ptr = p;
-        s->ltype = ltype;
-        /* init the embedding_level to a known value to permit
-           multiple layouts */
-        box->embedding_level = 0;
     }
+
+    /* add end of bidi embed/override if needed */
+    if (props->unicode_bidi != CSS_UNICODE_BIDI_NORMAL) {
+        type = FRIBIDI_TYPE_PDF;
+        if (type != ltype && p < s->list_end) {
+            p->type = type;
+            p->pos = pos;
+            p->len = 1;
+            p++;
+            ltype = type;
+        } else {
+            p[-1].len++;
+        }
+    }
+
+    s->pos = pos;
+    s->list_ptr = p;
+    s->ltype = ltype;
 }
 
 /* max_size should be >= 2 */
 /* XXX: add CSS unicode-bidi property handling */
 static int bidir_compute_attributes(CSSContext *ctx, TypeLink *list_tab, int max_size, 
-                                    CSSBox *first_box, CSSBox *end_box)
+                                    CSSBox *first_box)
 {
     CSSBox *box;
     TypeLink *p;
-    BidirComputeState bidir_state, *s = &bidir_state;
+    BidirAttrState bidir_state, *s = &bidir_state;
 
     p = list_tab;
     /* Add the starting link */
@@ -1166,10 +1320,8 @@ static int bidir_compute_attributes(CSSContext *ctx, TypeLink *list_tab, int max
     s->ltype = FRIBIDI_TYPE_SOT;
     s->pos = 0;
 
-    box = first_box;
-    while (box != end_box) {
-        bidir_compute_attributes_recurse(s, box);
-        box = box->next;
+    for(box = first_box; box != NULL; box = box->next_inline) {
+        bidir_compute_attributes_box(s, box);
     }
 
     /* Add the ending link */
@@ -1183,7 +1335,7 @@ static int bidir_compute_attributes(CSSContext *ctx, TypeLink *list_tab, int max
 }
 
 /* split the boxes so that the embedding is constant inside a
-   box. Could be done in the next pass. */
+   box. */
 
 typedef struct BidirSplitState {
     CSSContext *ctx;
@@ -1191,22 +1343,23 @@ typedef struct BidirSplitState {
     int pos;
 } BidirSplitState;
 
-static void css_bidir_split_recurse(BidirSplitState *s,  CSSBox *box)
+static void css_bidir_split_box(BidirSplitState *s,  CSSBox *box)
 {
+    CSSState *props = box->props;
     TypeLink *l;
     int c, pos;
     unsigned long offset;
     NextCharFunc nextc;
 
-    if (box->content_type == CSS_CONTENT_TYPE_CHILDS) {
-        box = box->u.child.first;
-        while (box != NULL) {
-            css_bidir_split_recurse(s, box);
-            box = box->next;
-        }
+    l = s->l;
+    pos = s->pos;
+    if (props->display == CSS_DISPLAY_INLINE_TABLE ||
+        props->display == CSS_DISPLAY_INLINE_BLOCK) {
+        /* single position increment, as in a attribute compute */
+        if (pos >= l[1].pos) 
+            l++;
+        pos++;
     } else {
-        l = s->l;
-        pos = s->pos;
         offset = box->u.buffer.start;
         nextc = get_nextc(box);
         while (offset < box->u.buffer.end) {
@@ -1217,22 +1370,24 @@ static void css_bidir_split_recurse(BidirSplitState *s,  CSSBox *box)
                     /* different level : split box */
                     box->embedding_level = l[-1].level;
                     css_box_split(box, offset);
+                    /* update next_inline field */
+                    box->next->next_inline = box->next_inline;
+                    box->next_inline = box->next;
                     goto the_end;
                 }
             }
             c = nextc(s->ctx->b, &offset);
             pos++;
         }
-        box->embedding_level = l[0].level;
-    the_end:
-        s->l = l;
-        s->pos = pos;
     }
+    box->embedding_level = l[0].level;
+ the_end:
+    s->l = l;
+    s->pos = pos;
 }
 
 
-static void css_bidir_split(CSSContext *s, 
-                            CSSBox *first_box, CSSBox *end_box, TypeLink *l)
+static void css_bidir_split(CSSContext *s, CSSBox *first_box, TypeLink *l)
 {
     CSSBox *box;
     BidirSplitState bidir_split;
@@ -1240,32 +1395,46 @@ static void css_bidir_split(CSSContext *s,
     bidir_split.ctx = s;
     bidir_split.l = l + 1;
     bidir_split.pos = 0;
-    box = first_box;
-    while (box != end_box) {
-        css_bidir_split_recurse(&bidir_split, box);
-        box = box->next;
+    for(box = first_box; box != NULL; box = box->next_inline) {
+        css_bidir_split_box(&bidir_split, box);
     }
 }
 
 #define RLE_EMBEDDINGS_SIZE 128
 
-/* compute the bidir embedding levels and split the boxes
-   according to the embedding levels */
-static void css_layout_bidir(CSSContext *s,
-                             CSSBox *first_box, CSSBox *end_box)
+typedef struct BidirComputeState {
+    CSSContext *ctx;
+    int inline_layout;
+    CSSBox *first_inline; /* first inline box of current inline
+                             formatting context */
+    CSSBox **pbox; /* pointer to last next_inline field */
+} BidirComputeState;
+
+static void bidir_start_inline(BidirComputeState *s)
+{
+    s->pbox = &s->first_inline;
+    s->inline_layout = 1;
+}
+
+static void bidir_end_inline(BidirComputeState *s)
 {
     TypeLink embeds[RLE_EMBEDDINGS_SIZE];
     int embedding_max_level;
     FriBidiCharType base;
 
-    if (bidir_compute_attributes(s, embeds, RLE_EMBEDDINGS_SIZE,
-                                 first_box, end_box) > 2) {
+    /* mark last box */
+    *s->pbox = NULL;
+    
+    /* now we can do the bidir compute easily */
+    if (bidir_compute_attributes(s->ctx, embeds, RLE_EMBEDDINGS_SIZE,
+                                 s->first_inline) > 2) {
         base = FRIBIDI_TYPE_WL;
         fribidi_analyse_string(embeds, &base, &embedding_max_level);
 #if 0
         {
             TypeLink *p;
             p = embeds;
+            printf("bidi_start:\n");
             for(;;) {
                 printf("type=%d pos=%d len=%d level=%d\n", p->type, p->pos, p->len, p->level);
                 if (p->type == FRIBIDI_TYPE_EOT)
@@ -1274,14 +1443,93 @@ static void css_layout_bidir(CSSContext *s,
             }
         }
 #endif
-        /* assure that base has only two possible values */
-        if (base != FRIBIDI_TYPE_RTL)
-            base = FRIBIDI_TYPE_LTR;
         /* optimization: no need to split if no embedding */
         if (embedding_max_level > 0)
-            css_bidir_split(s, first_box, end_box, embeds);
+            css_bidir_split(s->ctx, s->first_inline, embeds);
     }
+    
+    /* terminate inline layout */
+    s->inline_layout = 0;
 }
+
+static int css_layout_bidir_block(CSSContext *ctx, CSSBox *box);
+
+/* layout a box inside a block or inline formatting context */
+static int css_layout_bidir_box(BidirComputeState *s, CSSBox *box)
+{
+    CSSState *props = box->props;
+    CSSBox *box1;
+    int ret;
+
+    if (props->block_float != CSS_FLOAT_NONE) {
+        if (props->display != CSS_DISPLAY_NONE)
+            css_layout_bidir_block(s->ctx, box);
+    } else {
+        /* now do the layout, according to the display type */
+        switch(props->display) {
+        case CSS_DISPLAY_INLINE:
+        case CSS_DISPLAY_INLINE_TABLE:
+        case CSS_DISPLAY_INLINE_BLOCK:
+            if (!s->inline_layout) 
+                bidir_start_inline(s);
+            if (props->display == CSS_DISPLAY_INLINE_TABLE ||
+                props->display == CSS_DISPLAY_INLINE_BLOCK) {
+                ret = css_layout_bidir_block(s->ctx, box);
+                if (ret)
+                    return ret;
+            }
+            if (props->display != CSS_DISPLAY_INLINE_TABLE &&
+                props->display != CSS_DISPLAY_INLINE_BLOCK &&
+                box->content_type == CSS_CONTENT_TYPE_CHILDS) {
+                /* recurse inside in same formatting context */
+                for(box1 = box->u.child.first; box1 != NULL; box1 = box1->next) {
+                    ret = css_layout_bidir_box(s, box1);
+                    if (ret)
+                        return ret;
+                }
+            } else {
+                /* add the box in the inline box list */
+                *s->pbox = box;
+                s->pbox = &box->next_inline;
+            }
+            break;
+        case CSS_DISPLAY_NONE:
+            break;
+        default:
+            /* all other boxes are considered as block boxes */
+            if (s->inline_layout) 
+                bidir_end_inline(s);
+            ret = css_layout_bidir_block(s->ctx, box);
+            if (ret)
+                return ret;
+            break;
+        }
+    }
+    return 0;
+}
+
+/* bidir compute of the inside of a block */
+static int css_layout_bidir_block(CSSContext *ctx, CSSBox *box)
+{
+    BidirComputeState bidi_state, *s = &bidi_state; 
+    CSSBox *box1;
+    int ret;
+
+    if (box->content_type != CSS_CONTENT_TYPE_CHILDS)
+        return 0;
+    
+    s->inline_layout = 0;
+    s->ctx = ctx;
+    for(box1 = box->u.child.first; box1 != NULL; box1 = box1->next) {
+        ret = css_layout_bidir_box(s, box1);
+        if (ret)
+            return ret;
+    }
+    if (s->inline_layout) 
+        bidir_end_inline(s);
+    return 0;
+}
+
 
 typedef struct {
     CSSBox *box;
@@ -1320,11 +1568,7 @@ static void embed_boxes(InlineBox *line, int len, int level_max)
 }
 
 #define NB_LINE_BOXES_MAX 100
-
-typedef struct WordChar {
-    unsigned int ch;
-    int offset;
-} WordChar;
+#define BOX_STACK_SIZE    200
 
 /* layout context type */
 #define LAYOUT_TYPE_BLOCK  0
@@ -1342,7 +1586,11 @@ typedef struct InlineLayout {
     int is_first_box;
     int margin_top;
     int last_ymargin;
-
+    int line_count;
+    int first_line_baseline; /* baseline of the first line */
+    CSSBox *marker_box;   /* pointer to the last marker box */
+    int marker_baseline;  /* marker baseline position */
+    
     /* inline layout context */
     int x; /* current x */
     int last_space; /* true if last char was a space */
@@ -1353,22 +1601,136 @@ typedef struct InlineLayout {
     int char_pos; /* character count on the current line */
     int xstart, avail_width; /* line position including floats */
     int word_index;
+    int box_stack_index; /* current position in box stack */
     /* min/max width computation */
     int compute_min_max;
     int min_width, max_width;
-
+    
     InlineBox line_boxes[NB_LINE_BOXES_MAX];
     /* fragment layout = part of line */
-    WordChar word_buf[MAX_WORD_SIZE];
+    unsigned int word_buf[MAX_WORD_SIZE];
+    int word_offsets[MAX_WORD_SIZE];
+    /* the box stack contains the boxes which where after the last
+       word of the current line and which must be layouted on the next
+       line */
+    CSSBox *box_stack[BOX_STACK_SIZE];
 } InlineLayout;
+
+
+/* layout a float box and position it */
+static int css_layout_float(InlineLayout *s, FloatBlock *b)
+{
+    CSSBox *box = b->box;
+    CSSState *props = box->props;
+    LayoutOutput layout;
+    FloatBlock *b1;
+    int lmargin, rmargin, tmargin, bmargin, y, y2, x1, x2, y_next;
+
+    /* set the width */
+    if (props->width == CSS_AUTO) {
+        int min_w, max_w;
+        /* layout to get the dimensions */
+        css_layout_block_min_max(s->ctx, &min_w, &max_w,  box);
+        box->width = max_w;
+    } else {
+        box->width = props->width;
+    }
+    if (props->height != CSS_AUTO)
+        box->height = props->height;
+
+#if 0
+    printf("layout float: %s w=%d h=%d\n", 
+           css_ident_str(box->tag), box->width, box->height);
+#endif
+    /* layout the interior */
+    if (css_layout_block(s->ctx, &layout, box)) {
+        free(b);
+        return -1;
+    }
+    /* add the float in the float list */
+    b->float_type = props->block_float;
+    /* compute the position of the float */
+    lmargin = props->margin.x1 + props->border.x1 + props->padding.x1;
+    rmargin = props->margin.x2 + props->border.x2 + props->padding.x2;
+    tmargin = props->border.y1 + props->padding.y1;
+    bmargin = props->border.y2 + props->padding.y2;
+    b->box = box;
+    b->width = lmargin + box->width + rmargin;
+    b->height = tmargin + box->height + bmargin;
+
+    /* we go down until we find no floats or enough space to put the
+       new float */
+    y = s->y0 + s->y;
+    for(;;) {
+        x1 = s->x0;
+        x2 = s->x0 + s->total_width;
+        y_next = MAXINT;
+        for(b1 = s->layout_state->first_float; b1 != NULL; b1 = b1->next) {
+            if (b1->float_type != -1) {
+                /* if intersection in y, then update x1 and x2 */
+                y2 = b1->y + b1->height;
+                if (!(y + b->height <= b1->y || y >= y2)) {
+                    if (b1->float_type == CSS_FLOAT_LEFT)
+                        x1 = max(x1, b1->x + b1->width);
+                    else
+                        x2 = min(x2, b1->x);
+                    /* compute minimum next y */
+                    if (y2 < y_next)
+                        y_next = y2;
+                }
+            }
+        }
+        /* if enough space, then ok */
+        if (b->width <= (x2 - x1))
+            break;
+        /* if no more boxes, we cannot do better by going down */
+        if (x1 == s->x0 &&
+            x2 == s->x0 + s->total_width)
+            break;
+        /* go down by the minimum amount of space to skip one box */
+        y = y_next;
+    }
+
+    /* compute box position */
+    if (b->float_type == CSS_FLOAT_LEFT)
+        b->x = x1;
+    else
+        b->x = x2 - b->width;
+    b->y = y;
+
+    box->x = (b->x - s->x0) + lmargin;
+    box->y = (b->y - s->y0) + tmargin;
+
+    return 0;
+}    
+
+/* layout all non layouted floats. Need to work that way because
+   floats cannot be positionned while composing the current line */
+static int css_layout_floats(InlineLayout *s)
+{
+    FloatBlock *b;
+    int ret;
+    
+    for(b = s->layout_state->first_float; b != NULL; b = b->next) {
+        if (b->float_type == -1) {
+            ret = css_layout_float(s, b);
+            if (ret)
+                return ret;
+        }
+    }
+    return 0;
+}
 
 /* analyse the floating blocks and compute the available line size
    (fields y, xstart and avail_width are modified) */
 static void css_prepare_line(InlineLayout *s, int clear_type)
 {
     LayoutState *l;
-    FloatBlock *box, **pbox;
+    FloatBlock *b, **pb;
     int x1, x2, y;
+
+    /* layout all pending floats */
+    css_layout_floats(s);
 
     l = s->layout_state;
     /* special case handled separately for speed : no floats */
@@ -1376,57 +1738,59 @@ static void css_prepare_line(InlineLayout *s, int clear_type)
         s->xstart = 0;
         s->avail_width = s->total_width;
         return;
-    } 
+    }
     x1 = s->x0;
     x2 = s->x0 + s->total_width;
     y = s->y0 + s->y;
     if (clear_type != CSS_CLEAR_NONE) {
-        pbox = &l->first_float;
+        pb = &l->first_float;
         /* first we handle clear and suppress the box from the list */
-        while ((*pbox) != NULL) {
-            box = *pbox;
-            if (y >= box->y && y < box->y + box->height) {
-                if (((clear_type & CSS_CLEAR_LEFT) &&
-                     box->float_type == CSS_FLOAT_LEFT) ||
-                    ((clear_type & CSS_CLEAR_RIGHT) &&
-                     box->float_type == CSS_FLOAT_RIGHT)) {
-                    /* test if the box is in the rendering line */
-                    if (!(box->x + box->height <= x1 ||
-                          box->x >= x2)) {
-                        /* update y to go just after the cleared box */
-                        y = max(y, (*pbox)->y + box->height);
+        while ((*pb) != NULL) {
+            b = *pb;
+            if (b->float_type != -1) {
+                if (y >= b->y && y < b->y + b->height) {
+                    if (((clear_type & CSS_CLEAR_LEFT) &&
+                         b->float_type == CSS_FLOAT_LEFT) ||
+                        ((clear_type & CSS_CLEAR_RIGHT) &&
+                         b->float_type == CSS_FLOAT_RIGHT)) {
+                        /* test if the box is in the rendering line */
+                        if (!(b->x + b->height <= x1 ||
+                              b->x >= x2)) {
+                            /* update y to go just after the cleared box */
+                            y = max(y, (*pb)->y + b->height);
+                        }
                     }
                 }
+                /* suppress from the float list if no longer active */
+                if (y >= b->y + b->height) {
+                    *pb = (*pb)->next;
+                    continue;
+                }
             }
-            /* suppress from the float list if no longer active */
-            if (y >= box->y + box->height) {
-                *pbox = (*pbox)->next;
-                if (*pbox == NULL)
-                    break;
-            }
-            pbox = &(*pbox)->next;
+            pb = &(*pb)->next;
         }
     }
 
     /* then we handle the floats */
-    pbox = &l->first_float;
+    pb = &l->first_float;
     /* first we handle clear and suppress the box from the list */
-    while ((*pbox) != NULL) {
-        box = *pbox;
-        if (y >= box->y && y < box->y + box->height) {
-            if (box->float_type == CSS_FLOAT_LEFT) {
-                x1 = max(x1, box->x + box->width);
-            } else {
-                x2 = min(x2, box->x);
+    while ((*pb) != NULL) {
+        b = *pb;
+        if (b->float_type != -1) {
+            if (y >= b->y && y < b->y + b->height) {
+                if (b->float_type == CSS_FLOAT_LEFT) {
+                    x1 = max(x1, b->x + b->width);
+                } else {
+                    x2 = min(x2, b->x);
+                }
+            }
+            /* suppress from the float list if no longer active */
+            if (y >= b->y + b->height) {
+                *pb = (*pb)->next;
+                continue;
             }
         }
-        /* suppress from the float list if no longer active */
-        if (y >= box->y + box->height) {
-            *pbox = (*pbox)->next;
-            if (*pbox == NULL)
-                break;
-        }
-        pbox = &(*pbox)->next;
+        pb = &(*pb)->next;
     }
 
     /* compute x and y in local coordinates */
@@ -1444,7 +1808,7 @@ static void css_flush_line(InlineLayout *s,
     CSSState *props;
     int available_width, line_width, baseline, line_height, descent;
     int level_max, i, x, y, b, v, left_pad, right_pad;
-    InlineBox *box_table, *box_table1;
+    InlineBox *box_table, *box_table1, *ib;
 
     if (s->compute_min_max) {
         s->max_width = max(s->max_width, s->x);
@@ -1523,8 +1887,9 @@ static void css_flush_line(InlineLayout *s,
 
     y = s->y;
     for(i=0;i<nb_boxes;i++) {
+        ib = &box_table1[i];
         /* get next box in visual order */
-        box = box_table1[i].box;
+        box = ib->box;
         props = box->props;
         if (props->display != CSS_DISPLAY_INLINE) {
             left_pad = props->padding.x1 + props->margin.x1 + props->border.x1;
@@ -1544,9 +1909,11 @@ static void css_flush_line(InlineLayout *s,
             break;
         default:
             /* align to baseline */
-            box->y = y + baseline + box_table1[i].baseline_delta - box_table1[i].ascent;
+            box->y = y + baseline + ib->baseline_delta - ib->ascent;
             break;
         }
+        /* put real ascent in box */
+        box->ascent = ib->ascent;
         /* correct borders */
         if (props->display != CSS_DISPLAY_INLINE) {
             box->y += props->margin.y1 + props->border.y1 + props->padding.y1;
@@ -1554,12 +1921,23 @@ static void css_flush_line(InlineLayout *s,
         x += box->width;
         x += right_pad;
     }
+    /* also align marker box if present */
+    box = s->marker_box;
+    if (box) {
+        box->y = y + baseline - s->marker_baseline;
+        s->marker_box = NULL;
+    }
+    /* save baseline (for vertical align of table cells or markers) */
+    if (s->line_count == 0)
+        s->first_line_baseline = baseline;
+    s->line_count++;
+
     y += line_height;
     s->y = y;
 
     if (box_table)
         free(box_table);
-
+    
     /* prepare for next line */
  the_end:
     s->x = 0;
@@ -1583,35 +1961,39 @@ static QEFont *css_select_font(QEditScreen *screen, CSSState *props)
         style |= QE_STYLE_BOLD;
     if (props->text_decoration == CSS_TEXT_DECORATION_UNDERLINE)
         style |= QE_STYLE_UNDERLINE;
+    else if (props->text_decoration == CSS_TEXT_DECORATION_LINE_THROUGH)
+        style |= QE_STYLE_LINE_THROUGH;
+
     style |= props->font_family;
     return select_font(screen, style, props->font_size);
 }
 
-static inline int text_width(QEditScreen *s, QEFont *font, WordChar *buf, int len)
+/* flush a text fragment. return non zero if the layout of the current
+   box must be interrupted because a new line has been emitted */
+static int css_flush_fragment(InlineLayout *s, CSSBox *box, CSSState *props,
+                              QEFont *font)
 {
-    int i, w;
-    w = 0;
-    for(i=0;i<len;i++)
-        w += glyph_width(s, font, buf[i].ch);
-    return w;
-}
-
-/* flush a text fragment. return non null if a new box must be
-   analyzed */
-static CSSBox *css_flush_fragment(InlineLayout *s, CSSBox *box, CSSState *props,
-                                  QEFont *font)
-{
-    int w, line_size, split;
-    CSSBox *box_bow, *next_box;
-
+    int w, line_size, split, ret, i, h;
+    CSSBox *box_bow;
+    QECharMetrics metrics;
+    
     if (s->word_index == 0)
-        return NULL;
+        return 0;
 
     /* flush the current word */
     /* XXX: convert to glyphs */
-    w = text_width(s->ctx->screen, font, s->word_buf, s->word_index);
-    ddprintf("flush_word: x=%d w=%d avail=%d white_space=%d word_index=%d\n", 
-             s->x, w, s->avail_width, props->white_space, s->word_index);
+    text_metrics(s->ctx->screen, font, &metrics, s->word_buf, s->word_index);
+    w = metrics.width;
+#if 0
+    {
+        int i;
+        printf("flush_word: '");
+        for(i=0;i<s->word_index;i++)
+            printf("%c", s->word_buf[i]);
+        printf("' x=%d w=%d avail=%d white_space=%d word_index=%d\n", 
+               s->x, w, s->avail_width, props->white_space, s->word_index);
+    }
+#endif
     if (s->compute_min_max) {
         /* min/max computation */
         if (props->white_space == CSS_WHITE_SPACE_NORMAL) {
@@ -1621,7 +2003,7 @@ static CSSBox *css_flush_fragment(InlineLayout *s, CSSBox *box, CSSState *props,
         s->x += w;
         if (props->white_space != CSS_WHITE_SPACE_NORMAL)
             s->min_width = max(s->min_width, s->x);
-        next_box = NULL;
+        ret = 0;
     } else if (props->white_space == CSS_WHITE_SPACE_PRE ||
         props->white_space == CSS_WHITE_SPACE_NOWRAP ||
         s->x + w <= s->avail_width ||
@@ -1630,7 +2012,16 @@ static CSSBox *css_flush_fragment(InlineLayout *s, CSSBox *box, CSSState *props,
         /* simple case : increment position */
         s->x += w;
         box->width += w;
-        next_box = NULL;
+        /* update the box height info if specific word metrics are
+           different from font metrics (can happen in case of font
+           fallback). XXX: need further checks for ascent patch in
+           line_boxes */
+        h = metrics.font_ascent + metrics.font_descent;
+        if (h > box->height)
+            box->height = h;
+        if (metrics.font_ascent > s->line_boxes[s->line_pos - 1].ascent)
+            s->line_boxes[s->line_pos - 1].ascent = metrics.font_ascent;
+        ret = 0;
     } else {
         /* end of line reached */
         if (props->white_space == CSS_WHITE_SPACE_PREWRAP) {
@@ -1639,14 +2030,21 @@ static CSSBox *css_flush_fragment(InlineLayout *s, CSSBox *box, CSSState *props,
             /* XXX: use dichotomy */
             for(;;) {
                 s->word_index--;
-                w = text_width(s->ctx->screen, font, s->word_buf, s->word_index);
+                text_metrics(s->ctx->screen, font, &metrics, 
+                             s->word_buf, s->word_index);
+                w = metrics.width;
                 if (s->x + w <= s->avail_width)
                     break;
             }
             /* put the end of the word on the next line */
             box->width += w;
+            h = metrics.font_ascent + metrics.font_descent;
+            if (h > box->height)
+                box->height = h;
+            if (metrics.font_ascent > s->line_boxes[s->line_pos - 1].ascent)
+                s->line_boxes[s->line_pos - 1].ascent = metrics.font_ascent;
             s->index_bow = s->line_pos - 1;
-            s->offset_bow = s->word_buf[s->word_index].offset;
+            s->offset_bow = s->word_offsets[s->word_index];
         } else {
             /* correct the width of the box where the word starts
                (width_bow was stored at the beginning of the word) */
@@ -1661,8 +2059,17 @@ static CSSBox *css_flush_fragment(InlineLayout *s, CSSBox *box, CSSState *props,
             css_box_split(box_bow, s->offset_bow);
             /* include the start of the splitted box */
             split = 1;
+            box_bow = box_bow->next;
         } else {
             split = 0;
+        }
+
+        /* push in the stack all remaining boxes for the next line */
+        if (s->box_stack_index < BOX_STACK_SIZE)
+            s->box_stack[s->box_stack_index++] = box_bow;
+        for(i=s->index_bow + 1;i<s->line_pos;i++) {
+            if (s->box_stack_index < BOX_STACK_SIZE)
+                s->box_stack[s->box_stack_index++] = s->line_boxes[i].box;
         }
 
         /* do the line layout */
@@ -1671,17 +2078,10 @@ static CSSBox *css_flush_fragment(InlineLayout *s, CSSBox *box, CSSState *props,
         line_size = s->index_bow + split;
         css_flush_line(s, s->line_boxes, line_size, props);
         
-        /* if we split the current box, no need to add it
-           because it will be handled as the next box : we
-           just terminate its layout */
-        if (split) {
-            next_box = box_bow->next;
-        } else {
-            next_box = box_bow;
-        }
+        ret = 1;
     }
     s->word_index = 0;
-    return next_box;
+    return ret;
 }
 
 
@@ -1693,14 +2093,12 @@ static CSSBox *css_flush_fragment(InlineLayout *s, CSSBox *box, CSSState *props,
    'box' in case of line cut) */
 static int css_layout_inline_box(InlineLayout *s, 
                                  CSSBox *box,
-                                 int baseline, CSSBox **next_box_ptr)
+                                 int baseline)
 {
     CSSState *props = box->props;
     unsigned long offset, offset0;
-    int ch, space, eob, ret;
-    WordChar *c;
+    int ch, space, eob, ret, box_stack_base, i;
     QEFont *font;
-    CSSBox *box1;
     NextCharFunc nextc;
 
     if (s->ctx->abort_func(s->ctx->abort_opaque))
@@ -1810,11 +2208,14 @@ static int css_layout_inline_box(InlineLayout *s,
 
         box1 = box->u.child.first;
         while (box1 != NULL) {
-            ret = css_layout_inline_box(s, box1, baseline, &box1);
+            ret = css_layout_inline_box(s, box1, baseline);
             if (ret)
                 return ret;
+            box1 = box1->next;
         }
     } else {
+
+        box_stack_base = s->box_stack_index;
 
         /* if first box on the line, then compute available size by
            taking floats into account */
@@ -1853,20 +2254,16 @@ static int css_layout_inline_box(InlineLayout *s,
         for(;;) {
             /* end of block reached ? */
             if (offset >= box->u.buffer.end) {
-                box1 = css_flush_fragment(s, box, props, font);
-                if (box1) {
-                    *next_box_ptr = box1;
-                    return 0;
-                }
+                css_flush_fragment(s, box, props, font);
                 break;
             } else {
                 /* get next char */
                 offset0 = offset;
                 ch = nextc(s->ctx->b, &offset);
 
-                    /* special case: '\n' is handled in pre mode, or
-                       special '\A' character in css content
-                       property. */
+                /* special case: '\n' is handled in pre mode, or
+                   special '\A' character in css content
+                   property. */
                 if ((ch == '\n' && 
                      props->white_space == CSS_WHITE_SPACE_PRE) ||
                     ch == CSS_CONTENT_EOL) {
@@ -1877,10 +2274,12 @@ static int css_layout_inline_box(InlineLayout *s,
                     /* split box if '\n' is not at the end */
                     if (offset < box->u.buffer.end) {
                         css_box_split(box, offset);
+                        /* add the splitted box in the stack for next line */
+                        if (s->box_stack_index < BOX_STACK_SIZE)
+                            s->box_stack[s->box_stack_index++] = box->next;
                     }
                     css_flush_line(s, s->line_boxes, s->line_pos, props);
-                    *next_box_ptr = box->next;
-                    return 0;
+                    break;
                 }
                 /* special case for tabulation in pre mode */
                 if (ch == '\t' && 
@@ -1893,6 +2292,9 @@ static int css_layout_inline_box(InlineLayout *s,
                     split = 0;
                     if (offset < box->u.buffer.end) {
                         css_box_split(box, offset);
+                        /* add the splitted box in the stack for next line */
+                        if (s->box_stack_index < BOX_STACK_SIZE)
+                            s->box_stack[s->box_stack_index++] = box->next;
                         split = 1;
                     }
                     /* modify current position to take tab into account */
@@ -1901,10 +2303,8 @@ static int css_layout_inline_box(InlineLayout *s,
                     tab_width = glyph_width(s->ctx->screen, font, ' ') * 8;
                     w = (tab_width - (s->x % tab_width));
                     box->width += w;
-                    if (split) {
-                        *next_box_ptr = box->next;
-                        return 0;
-                    }
+                    if (split)
+                        break;
                 }
 
                 space = css_is_space(ch);
@@ -1917,11 +2317,8 @@ static int css_layout_inline_box(InlineLayout *s,
                 
                 if ((s->word_index >= MAX_WORD_SIZE) ||
                     (s->word_index >= 1 && space != s->last_space)) { 
-                    box1 = css_flush_fragment(s, box, props, font);
-                    if (box1) {
-                        *next_box_ptr = box1;
-                        return 0;
-                    }
+                    if (css_flush_fragment(s, box, props, font))
+                        break;
                 }
             }
             /* memorize the beginning of the word (needed because the
@@ -1932,16 +2329,24 @@ static int css_layout_inline_box(InlineLayout *s,
                 s->width_bow = box->width;
                 s->lastwordspace = space;
             }
-            c = &s->word_buf[s->word_index];
-            c->ch = ch;
-            c->offset = offset0;
+            if (space)
+                ch = ' ';
+            s->word_buf[s->word_index] = ch;
+            s->word_offsets[s->word_index] = offset0;
             s->word_index++;
             s->char_pos++;
             s->last_space = space;
         }
         /* end of the current box */
+        
+        /* layout boxes at the end of the line if needed */
+        /* XXX: use another function */
+        for(i=box_stack_base; i < s->box_stack_index; i++) {
+            css_layout_inline_box(s, s->box_stack[i], baseline);
+        }
+        /* remove all boxes from the stack */
+        s->box_stack_index = box_stack_base;
     }
-    *next_box_ptr = box->next;
     return 0;
 }
 
@@ -1955,6 +2360,7 @@ static void css_start_inline_layout(InlineLayout *s)
     s->index_bow = 0;
     s->offset_bow = 0;
     s->width_bow = 0;
+    s->box_stack_index = 0;
     s->layout_type = LAYOUT_TYPE_INLINE;
 }
 
@@ -1967,56 +2373,12 @@ static void css_end_inline_layout(InlineLayout *s)
         css_flush_line(s, s->line_boxes, s->line_pos, 
                        s->line_pos > 0 ? s->line_boxes[0].box->props : NULL);
     }
-}
-
-/* split the text in lines and layout each line */
-static int css_layout_lines(InlineLayout *s,
-                            CSSBox *first_box, CSSBox *end_box)
-{
-    /* bow = beginning of word, bol = beginning of line */
-    CSSBox *box; 
-    QEFont *font;
-    int ret;
-
-    s->x = 0;
-    s->line_pos = 0;
-    s->char_pos = 0;
-    s->last_space = 1;
-    s->lastwordspace = -1;
-    s->index_bow = 0;
-    s->offset_bow = 0;
-    s->width_bow = 0;
-    
-    box = first_box;
-    while (box != NULL && box != end_box) {
-        /* select the correct font */
-        font = css_select_font(s->ctx->screen, box->props);
-        ret = css_layout_inline_box(s, box, 0, &box);
-        if (ret)
-            return ret;
+    /* layout all remaining floats */
+    if (!s->compute_min_max) {
+        css_layout_floats(s);
+        s->marker_box = NULL;
     }
-
-    /* do the last line layout if any boxes remain */
-    if (s->char_pos > 0) {
-        /* XXX: we do not use exactly the right
-           properties. The CSS2 spec is not precise enough */
-        css_flush_line(s, s->line_boxes, s->line_pos, 
-                       s->line_pos > 0 ? s->line_boxes[0].box->props : NULL);
-    }
-    return 0;
-}
-
-static int css_layout_inline(InlineLayout *layout, 
-                             CSSBox *first_box, CSSBox *end_box)
-{
-    /* computation of the embedding levels */
-    /* XXX: do it in other pass (problems with auto layout in tables) */
-    if (!layout->compute_min_max)
-        css_layout_bidir(layout->ctx, first_box, end_box);
-
-    if (css_layout_lines(layout, first_box, end_box))
-        return -1;
-    return 0;
+    s->layout_type = LAYOUT_TYPE_BLOCK;
 }
 
 /******************************************************************/
@@ -2769,65 +3131,24 @@ static int css_layout_table(CSSContext *s, LayoutOutput *table_layout,
     return 0;
 }
 
-static int css_layout_float(InlineLayout *s, CSSBox *box)
+/* add a float. Its layout is postponed until a start of line in an
+   inline context is reached */
+static int css_add_float(InlineLayout *s, CSSBox *box)
 {
-    CSSState *props = box->props;
-    LayoutOutput layout;
-    FloatBlock *b;
-    int lmargin, rmargin, tmargin, bmargin;
+    FloatBlock *b, **pb;
 
     b = malloc(sizeof(FloatBlock));
     if (!b)
         return 0;
-    
-    /* set the width */
-    if (props->width == CSS_AUTO) {
-        int min_w, max_w;
-        /* layout to get the dimensions */
-        css_layout_block_min_max(s->ctx, &min_w, &max_w,  box);
-        box->width = max_w;
-    } else {
-        box->width = props->width;
-    }
-    if (props->height != CSS_AUTO)
-        box->height = props->height;
-
-#if 0
-    printf("layout float: %s w=%d h=%d\n", 
-           css_ident_str(box->tag), box->width, box->height);
-#endif
-    /* layout the interior */
-    if (css_layout_block(s->ctx, &layout, box)) {
-        free(b);
-        return -1;
-    }
-    /* add the float in the float list */
-    b->float_type = props->block_float;
-    /* compute the position of the float */
-    /* XXX: invalid if multiple floats */
-
-    lmargin = props->margin.x1 + props->border.x1 + props->padding.x1;
-    rmargin = props->margin.x2 + props->border.x2 + props->padding.x2;
-    tmargin = props->border.y1 + props->padding.y1;
-    bmargin = props->border.y2 + props->padding.y2;
     b->box = box;
-    b->width = lmargin + box->width + rmargin;
-    b->height = tmargin + box->height + bmargin;
+    b->float_type = -1;
+    b->next = NULL;
 
-    if (b->float_type == CSS_FLOAT_LEFT) {
-        box->x = lmargin;
-    } else {
-        box->x = s->total_width - b->width;
-    }
-    box->y = s->y + tmargin;
-
-    /* compute absolute position */
-    b->x = s->x0 + box->x - lmargin;
-    b->y = s->y0 + box->y - tmargin;
-
-    /* add the float in the list */
-    b->next = s->layout_state->first_float;
-    s->layout_state->first_float = b;
+    /* add the float at the end of the list */
+    pb = &s->layout_state->first_float;
+    while (*pb != NULL)
+        pb = &(*pb)->next;
+    *pb = b;
     return 0;
 }
 
@@ -2845,16 +3166,16 @@ static void css_free_floats(FloatBlock *b)
 static int css_layout_block_recurse(LayoutState *s, LayoutOutput *block_layout,
                                     CSSBox *block_box, int x_parent, int y_parent);
 static int css_layout_block_recurse1(InlineLayout *il, CSSBox *box, 
-                                     int baseline, CSSBox **next_box_ptr);
+                                     int baseline);
 
 static int css_layout_block_iterate(InlineLayout *il, CSSBox *box, int baseline)
 {
-    CSSBox *box1;
+    CSSBox *box1, *box2;
     int ret;
 
-    box1 = box->u.child.first;
-    while (box1 != NULL) {
-        ret = css_layout_block_recurse1(il, box1, baseline, &box1);
+    for(box1 = box->u.child.first; box1 != NULL; box1 = box2) {
+        box2 = box1->next; /* need to do that first because boxes may be split */
+        ret = css_layout_block_recurse1(il, box1, baseline);
         if (ret)
             return ret;
     }
@@ -2863,9 +3184,8 @@ static int css_layout_block_iterate(InlineLayout *il, CSSBox *box, int baseline)
 
 /* layout one box in an inline or block context */
 static int css_layout_block_recurse1(InlineLayout *il, CSSBox *box, 
-                                     int baseline, CSSBox **next_box_ptr)
+                                     int baseline)
 {
-    CSSBox *next_box;
     CSSState *props;
     int ret, ymargin;
     LayoutOutput layout;
@@ -2874,11 +3194,36 @@ static int css_layout_block_recurse1(InlineLayout *il, CSSBox *box,
         return -1;
     
     props = box->props;
-    next_box = box->next;
-    if (props->block_float != CSS_FLOAT_NONE) {
+    if (props->position == CSS_POSITION_ABSOLUTE ||
+        props->position == CSS_POSITION_FIXED) {
+        /* XXX: fixed is not handled */
+        if (props->display != CSS_DISPLAY_NONE) {
+            int min_w, w;
+            if (props->width == CSS_AUTO) {
+                css_layout_block_min_max(il->ctx, &min_w, &w,  box);
+            } else {
+                w = props->width;
+            }
+            box->width = w;
+            box->height = 0;
+            if (css_layout_block(il->ctx, &layout, box))
+                return -1;
+            if (props->left != CSS_AUTO)
+                box->x = props->left;
+            else if (props->right != CSS_AUTO)
+                box->x = il->total_width - box->width - props->right;
+            if (props->top != CSS_AUTO)
+                box->y = props->top;
+#if 0
+            /* XXX: must put it in a list as float to have box height */
+            else if (props->bottom != CSS_AUTO)
+                box->y = props->bottom; 
+#endif
+        }
+    } else if (props->block_float != CSS_FLOAT_NONE) {
         /* float formatting : display is ignored except if set to none */
         if (props->display != CSS_DISPLAY_NONE) {
-            if (css_layout_float(il, box))
+            if (css_add_float(il, box))
                 return -1;
         }
     } else {
@@ -2889,9 +3234,9 @@ static int css_layout_block_recurse1(InlineLayout *il, CSSBox *box,
         case CSS_DISPLAY_TABLE:
             if (il->layout_type != LAYOUT_TYPE_BLOCK) {
                 css_end_inline_layout(il);
-                il->layout_type = LAYOUT_TYPE_BLOCK;
                 il->last_ymargin = 0;
             }
+            il->marker_box = NULL; /* the marker was already positionned correctly */
 
             if (props->width == CSS_AUTO) {
                 int w;
@@ -2918,7 +3263,7 @@ static int css_layout_block_recurse1(InlineLayout *il, CSSBox *box,
                 box->x = props->margin.x1 + props->border.x1 + props->padding.x1;
             } else {
                 box->x = il->total_width - (props->margin.x2 + props->border.x2 + 
-                                             props->padding.x2 - box->width);
+                                             props->padding.x2 + box->width);
             }
             /* XXX: compute y position there, but difficult to do
                because we do not have the complete margin info */
@@ -2947,24 +3292,36 @@ static int css_layout_block_recurse1(InlineLayout *il, CSSBox *box,
             box->y = il->y + ymargin + props->border.y1 + props->padding.y1;
             box->padding_top = 0;
             box->padding_bottom = 0;
-            
             /* update position for the next box */
             il->y = box->y + box->height + props->border.y2 + props->padding.y2;
+
+            /* apply relative offset if specified */
+            if (props->position == CSS_POSITION_RELATIVE) {
+                if (props->left != CSS_AUTO)
+                    box->x += props->left;
+                else if (props->right != CSS_AUTO)
+                    box->x -= props->right;
+                if (props->top != CSS_AUTO)
+                    box->y += props->top;
+                else if (props->bottom != CSS_AUTO)
+                    box->y -= props->bottom;
+            }
             break;
         case CSS_DISPLAY_MARKER:
             /* marker is put in the left margin of block_box */
             {
-                CSSBox *first_box;
-                int y, w, offset;
+                int min_w, w, offset;
+                /* compute marker width */
+                if (props->width == CSS_AUTO) {
+                    css_layout_block_min_max(il->ctx, &min_w, &w,  box);
+                } else {
+                    w = props->width;
+                }
+                box->width = w;
+                box->height = 0;
 
-                first_box = box;
-                box = box->next;
-                /* XXX: do it better ! */
-                /* save current y so that we can restore it */
-                y = il->y;
-                if (css_layout_inline(il, first_box, box))
+                if (css_layout_block(il->ctx, &layout, box))
                     return -1;
-                il->y = y;
                 /* put it in the margin */
                 offset = props->marker_offset;
                 if (offset == CSS_AUTO) {
@@ -2973,9 +3330,16 @@ static int css_layout_block_recurse1(InlineLayout *il, CSSBox *box,
                     else
                         offset = 8; /* XXX: add constant */
                 }
-                w = first_box->width + offset;
-                first_box->x -= w;
-                il->last_ymargin = 0;
+                w = props->margin.x1 + props->border.x1 + props->padding.x1 +
+                    w + 
+                    props->margin.x2 + props->border.x2 + props->padding.x2;
+                box->x -= (w + offset);
+                /* margin is also taken into account */
+                box->y = il->y + props->border.y1 + props->padding.y1 + layout.margin_top;
+                /* note: the marker Y position can be modified if an
+                   inline context comes just after */
+                il->marker_box = box;
+                il->marker_baseline = layout.baseline;
             }
             break;
         case CSS_DISPLAY_INLINE:
@@ -2991,8 +3355,7 @@ static int css_layout_block_recurse1(InlineLayout *il, CSSBox *box,
                 box->content_type == CSS_CONTENT_TYPE_CHILDS) {
                 css_layout_block_iterate(il, box, baseline);
             } else {
-                ret = css_layout_inline_box(il, box, baseline, 
-                                            &next_box);
+                ret = css_layout_inline_box(il, box, baseline);
                 if (ret)
                     return ret;
             }
@@ -3005,7 +3368,6 @@ static int css_layout_block_recurse1(InlineLayout *il, CSSBox *box,
         }
     }
     il->is_first_box = 0;
-    *next_box_ptr = next_box;
     return 0;
 }
 
@@ -3070,7 +3432,10 @@ static int css_layout_block_recurse(LayoutState *s, LayoutOutput *block_layout,
     il->last_ymargin = 0; /* not used */
     il->is_first_box = 1;
     il->margin_top = block_layout->margin_top;
+    il->marker_box = NULL;
     il->layout_type = LAYOUT_TYPE_BLOCK;
+    il->first_line_baseline = 0;
+    il->line_count = 0;
     
     ret = css_layout_block_iterate(il, block_box, 0);
     if (ret)
@@ -3084,8 +3449,7 @@ static int css_layout_block_recurse(LayoutState *s, LayoutOutput *block_layout,
     block_layout->margin_top = il->margin_top;
     block_layout->margin_bottom = max(block_layout->margin_bottom, 
                                       il->last_ymargin);
-    /* XXX: temporary */
-    block_layout->baseline = 0;
+    block_layout->baseline = il->first_line_baseline;
     /* update the block height if necessary (XXX: incorrect if not
        auto) */
     if (il->y > block_box->height)
@@ -3113,63 +3477,46 @@ static int css_layout_block(CSSContext *s, LayoutOutput *block_layout,
     return ret;
 }
 
-/* compute the minimum and maximum width of the content of a block */
-static int css_layout_block_min_max(CSSContext *s, 
-                                    int *min_width_ptr, int *max_width_ptr,
-                                    CSSBox *block_box)
+/* min/max layout */
+static int css_layout_box_min_max(InlineLayout *il, CSSBox *box)
 {
-    CSSBox *box;
-    CSSState *props;
-    LayoutOutput layout;
-    InlineLayout inline_layout, *il = &inline_layout;
-    int min_w, max_w, w, min_w1, max_w1;
-    
-    if (block_box->props->display == CSS_DISPLAY_TABLE ||
-        block_box->props->display == CSS_DISPLAY_INLINE_TABLE) {
-        if (css_layout_table(s, &layout, block_box, 1))
-            return -1;
-        min_w = layout.min_width;
-        max_w = layout.max_width;
-        goto the_end;
-    }
+    CSSState *props = box->props;
+    int w, min_w1, max_w1, ret;
 
-    min_w = 0;
-    max_w = 0;
+    if (il->ctx->abort_func(il->ctx->abort_opaque))
+        return -1;
 
-    box = block_box->u.child.first;
-    if (!box) {
-        /* empty block, cannot do more */
-        if (block_box->props->width != CSS_AUTO)
-            min_w = max_w = block_box->props->width;
-        goto the_end;
-    }
-
-    il->ctx = s;
-    il->compute_min_max = 1;
-
-    while (box != NULL) {
-        props = box->props;
-        if (props->block_float != CSS_FLOAT_NONE) {
-            /* floating boxes : we ensure that we can put them on a line */
-            if (props->display == CSS_DISPLAY_NONE)
-                goto next;
-            min_w = max(min_w, props->width);
+    if (props->position == CSS_POSITION_ABSOLUTE ||
+        props->position == CSS_POSITION_FIXED) {
+        /* ignore this box */
+    } else if (props->block_float != CSS_FLOAT_NONE) {
+        /* floating boxes : we ensure that we can put them on a line */
+        if (props->display != CSS_DISPLAY_NONE) {
+            if (props->width != CSS_AUTO) {
+                min_w1 = props->width;
+                max_w1 = props->width;
+            } else {
+                css_layout_block_min_max(il->ctx, &min_w1, &max_w1, box);
+            }
+            il->min_width = max(il->min_width, min_w1);
             /* XXX: add to max width ? */
-            max_w = max(max_w, props->width);
-            goto next;
+            il->max_width = max(il->max_width, max_w1);
         }
-
+    } else {
         switch(props->display) {
         case CSS_DISPLAY_LIST_ITEM:
         case CSS_DISPLAY_BLOCK:
         case CSS_DISPLAY_TABLE:
+            if (il->layout_type != LAYOUT_TYPE_BLOCK)
+                css_end_inline_layout(il);
+
             if (props->width != CSS_AUTO && 
                 props->display != CSS_DISPLAY_TABLE) {
                 min_w1 = props->width;
                 max_w1 = props->width;
             } else {
                 /* look at the block inside */
-                css_layout_block_min_max(s, &min_w1, &max_w1, box);
+                css_layout_block_min_max(il->ctx, &min_w1, &max_w1, box);
             }
             w = props->padding.x1 + props->padding.x2 +
                 props->border.x1 + props->border.x2;
@@ -3177,54 +3524,88 @@ static int css_layout_block_min_max(CSSContext *s,
                 w += props->margin.x1;
             if (props->margin.x2 != CSS_AUTO)
                 w += props->margin.x2;
-            min_w = max(min_w, min_w1 + w);
-            max_w = max(max_w, max_w1 + w);
+            il->min_width = max(il->min_width, min_w1 + w);
+            il->max_width = max(il->max_width, max_w1 + w);
             break;
         case CSS_DISPLAY_INLINE:
         case CSS_DISPLAY_INLINE_TABLE:
         case CSS_DISPLAY_INLINE_BLOCK:
-            {
-                CSSBox *first_box;
-                /* find the last inline box */
-                first_box = box;
-                for(;;) {
-                    box = box->next;
-                    if (box == NULL)
-                        break;
-                    props = box->props;
-                    if (props->display != CSS_DISPLAY_INLINE &&
-                        props->display != CSS_DISPLAY_INLINE_TABLE &&
-                        props->display != CSS_DISPLAY_INLINE_BLOCK)
-                        break;
+            if (il->layout_type != LAYOUT_TYPE_INLINE)
+                css_start_inline_layout(il);
+            
+            if (props->display != CSS_DISPLAY_INLINE_TABLE &&
+                props->display != CSS_DISPLAY_INLINE_BLOCK &&
+                box->content_type == CSS_CONTENT_TYPE_CHILDS) {
+                CSSBox *box1, *box2;
+                for(box1 = box->u.child.first; box1 != NULL; box1 = box2) {
+                    box2 = box1->next; /* need to do that first because boxes may be split */
+                    ret = css_layout_box_min_max(il, box1);
+                    if (ret)
+                        return ret;
                 }
-                il->min_width = 0;
-                il->max_width = 0;
-                if (css_layout_inline(il, first_box, box))
-                    return -1;
-                min_w = max(min_w, il->min_width);
-                max_w = max(max_w, il->max_width);
+            } else {
+                ret = css_layout_inline_box(il, box, 0);
+                if (ret)
+                    return ret;
             }
-            goto next1;
-        default:
             break;
         }
-    next:
-        box = box->next;
-    next1:
     }
- the_end:
-    *min_width_ptr = min_w;
-    *max_width_ptr = max_w;
     return 0;
 }
 
+/* compute the minimum and maximum width of the content of a block */
+static int css_layout_block_min_max(CSSContext *s, 
+                                    int *min_width_ptr, int *max_width_ptr,
+                                    CSSBox *block_box)
+{
+    CSSBox *box, *box1;
+    LayoutOutput layout;
+    InlineLayout inline_layout, *il = &inline_layout;
+    int ret;
 
-/* bounding box extraction */
-/* get document extends & global background infos */
+    if (block_box->props->display == CSS_DISPLAY_TABLE ||
+        block_box->props->display == CSS_DISPLAY_INLINE_TABLE) {
+        if (css_layout_table(s, &layout, block_box, 1))
+            return -1;
+        *min_width_ptr = layout.min_width;
+        *max_width_ptr = layout.max_width;
+        return 0;
+    }
 
+    il->ctx = s;
+    il->compute_min_max = 1;
+    il->min_width = 0;
+    il->max_width = 0;
+    il->layout_type = LAYOUT_TYPE_BLOCK;
+
+    box = block_box->u.child.first;
+    if (!box) {
+        /* empty block, cannot do more */
+        if (block_box->props->width != CSS_AUTO)
+            il->min_width = il->max_width = block_box->props->width;
+    } else {
+        for(;box != NULL; box = box1) {
+            box1 = box->next;
+            ret = css_layout_box_min_max(il, box);
+            if (ret)
+                return ret;
+        }
+    }
+    /* start block layout to flush last line */
+    if (il->layout_type != LAYOUT_TYPE_BLOCK)
+        css_end_inline_layout(il);
+
+    *min_width_ptr = il->min_width;
+    *max_width_ptr = il->max_width;
+    return 0;
+}
+
+/* bounding box extraction. get document extends & global background
+   infos. Also translate all relative coordinates into absolute
+   ones. XXX: use absolute coordinates in the whole layout. */
 static void css_compute_bbox_block(CSSContext *s,
-                                   CSSBox *box,
-                                   int x_parent, int y_parent)
+                                   CSSBox *box, int x_parent, int y_parent)
 {
     CSSBox *tt;
     CSSState *props = box->props;
@@ -3236,9 +3617,14 @@ static void css_compute_bbox_block(CSSContext *s,
     }
     x0 = box->x;
     y0 = box->y;
-    x0 += x_parent;
-    y0 += y_parent;
-
+    /* convert to absolute position if needed */
+    if (!box->absolute_pos) {
+        x0 += x_parent;
+        y0 += y_parent;
+        box->x = x0;
+        box->y = y0;
+    }
+    
     /* update bounding box */
     css_set_rect(&box->bbox,
                  x0 - (props->padding.x1 + props->border.x1),
@@ -3269,7 +3655,13 @@ int css_layout(CSSContext *s, CSSBox *box, int width,
 
     s->abort_func = abort_func;
     s->abort_opaque = abort_opaque;
-    
+
+    /* bidi compute */
+    ret = css_layout_bidir_block(s, box);
+    if (ret)
+        return ret;
+
+    /* layout */
     box->width = width;
     ret = css_layout_block(s, &layout, box);
     if (ret)
@@ -3277,7 +3669,7 @@ int css_layout(CSSContext *s, CSSBox *box, int width,
 
     //    css_dump(box);
 
-    /* now compute the bbox of all non hidden boxes */
+    /* compute the bbox of all non hidden boxes */
     css_compute_bbox_block(s, box, 0, 0);
     return 0;
 }
@@ -3306,6 +3698,8 @@ int box_get_text(CSSContext *s,
     while (offset < box->u.buffer.end) {
         offset0 = offset;
         c = nextc(s->b, &offset);
+        if (c == CSS_CONTENT_EOL)
+            continue;
         space = css_is_space(c);
         if (space_collapse) {
             if (last_space && space)
@@ -3479,7 +3873,7 @@ static void box_display_text(CSSContext *s, CSSBox *box, int x0, int y0)
         if (!offsets_ptr) {
             /* fast code */
             draw_text(scr, font,
-                      x0, y0 + font->ascent, glyphs, len, props->color);
+                      x0, y0 + box->ascent, glyphs, len, props->color);
         } else {
             /* slower and more complicated code for selection handling */
             offsets[len1] = box->u.buffer.end;
@@ -3490,7 +3884,7 @@ static void box_display_text(CSSContext *s, CSSBox *box, int x0, int y0)
                 w = glyph_width(scr, font, glyphs[i]);
                 if (offset0 >= s->selection_start &&
                     offset0 < s->selection_end) {
-                    color = qe_styles[QE_STYLE_SELECTION].bg_color;
+                    color = s->selection_bgcolor;
                     fill_rectangle(scr, x, y0, 
                                    w, font->ascent + font->descent, color);
                 }
@@ -3503,11 +3897,11 @@ static void box_display_text(CSSContext *s, CSSBox *box, int x0, int y0)
                 offset0 = offsets[p];
                 if (offset0 >= s->selection_start &&
                     offset0 < s->selection_end)
-                    color = qe_styles[QE_STYLE_SELECTION].fg_color;
+                    color = s->selection_fgcolor;
                 else
                     color = props->color;
                 draw_text(scr, font,
-                          x, y0 + font->ascent, glyphs + i, 1, color);
+                          x, y0 + box->ascent, glyphs + i, 1, color);
                 w = glyph_width(scr, font, glyphs[i]);
                 x += w;
             }
@@ -3544,10 +3938,10 @@ static void box_display_image(CSSContext *s, CSSBox *box, int x0, int y0)
                          x0 + box->width - 1, 
                          y0 + box->height - 1, &img_props);
             /* display the optional alt text */
-            if (props->content_alt) {
+            if (box->u.image.content_alt) {
                 font = css_select_font(scr, props);
                 len = utf8_to_unicode(ubuf, sizeof(ubuf) / sizeof(ubuf[0]), 
-                                      props->content_alt);
+                                      box->u.image.content_alt);
                 /* XXX: unicode, etc... */
                 draw_text(scr, font,
                           x0 + ALT_TEXT_PADDING, 
@@ -3560,7 +3954,7 @@ static void box_display_image(CSSContext *s, CSSBox *box, int x0, int y0)
 
 static void css_display_block(CSSContext *s, 
                               CSSBox *box, CSSState *props_parent,
-                              CSSRect *clip_box, int x_parent, int y_parent)
+                              CSSRect *clip_box, int dx, int dy)
 {
     CSSState *props;
     int x0, y0, x1, y1, x2, y2;
@@ -3578,15 +3972,14 @@ static void css_display_block(CSSContext *s,
     if (props->visibility == CSS_VISIBILITY_HIDDEN)
         return;
 
-
     /* fast clip test */
     if (!css_is_inter_rect(&box->bbox, clip_box))
         return;
 
     x0 = box->x;
     y0 = box->y;
-    x0 += x_parent;
-    y0 += y_parent;
+    x0 += dx;
+    y0 += dy;
 
     x1 = x0 - props->padding.x1;
     y1 = y0 - (props->padding.y1 + box->padding_top);
@@ -3594,17 +3987,20 @@ static void css_display_block(CSSContext *s,
     y2 = y0 + box->height + (props->padding.y2 + box->padding_bottom);
 
     /* background + padding */
-    if (props->bgcolor != COLOR_TRANSPARENT) {
-        if (!s->bg_drawn) {
-            /* special case: the first rectangle takes all the
-               displayed area (.e.g. <BODY> case) */
-            fill_rectangle(scr, s->bg_rect.x1, s->bg_rect.y1, 
-                           s->bg_rect.x2 - s->bg_rect.x1, 
-                           s->bg_rect.y2 - s->bg_rect.y1, props->bgcolor);
-            s->bg_drawn = 1;
-        } else {
-            fill_rectangle(scr, x1, y1, x2 - x1, y2 - y1, props->bgcolor);
-        }
+    /* XXX: hack to exclude HTML tag from these computations */
+    if (!s->bg_drawn && box->tag != CSS_ID_html) {
+        int color;
+        /* if no background drawn, we MUST draw one now with either
+           the specified color or the default color */
+        color = props->bgcolor;
+        if (color == COLOR_TRANSPARENT)
+            color = s->default_bgcolor;
+        fill_rectangle(scr, s->bg_rect.x1, s->bg_rect.y1, 
+                       s->bg_rect.x2 - s->bg_rect.x1, 
+                       s->bg_rect.y2 - s->bg_rect.y1, color);
+        s->bg_drawn = 1;
+    } else if (props->bgcolor != COLOR_TRANSPARENT) {
+        fill_rectangle(scr, x1, y1, x2 - x1, y2 - y1, props->bgcolor);
     }
 
     /* borders */
@@ -3629,7 +4025,7 @@ static void css_display_block(CSSContext *s,
         /* other boxes are inside: display them */
         tt = box->u.child.first;
         while (tt) {
-            css_display_block(s, tt, props, clip_box, x0, y0);
+            css_display_block(s, tt, props, clip_box, dx, dy);
             tt = tt->next;
         }
         break;
@@ -3670,6 +4066,14 @@ void css_display(CSSContext *s, CSSBox *box,
     s->bg_rect = *clip_box;
     s->bg_drawn = 0;
     css_display_block(s, box, default_props, &clip1, dx, dy);
+
+    /* if no background rectangle drawn, then draw it now with default color */
+    if (!s->bg_drawn) {
+        fill_rectangle(s->screen, s->bg_rect.x1, s->bg_rect.y1, 
+                       s->bg_rect.x2 - s->bg_rect.x1, 
+                       s->bg_rect.y2 - s->bg_rect.y1, 
+                       s->default_bgcolor);
+    }
 }
 
 /* get the cursor position inside a box */
@@ -3761,13 +4165,13 @@ static int css_get_cursor_func(void *opaque,
 int css_get_cursor_pos(CSSContext *s, CSSBox *box, 
                        CSSBox **box_ptr, int *x0_ptr, int *y0_ptr,
                        CSSRect *cursor_ptr, int *dir_ptr, 
-                       int offset, int x0, int y0)
+                       int offset)
 {
     CSSCursorState cursor_state;
 
     cursor_state.ctx = s;
     cursor_state.offset = offset;
-    if (css_box_iterate(s, box, x0, y0, &cursor_state, css_get_cursor_func)) {
+    if (css_box_iterate(s, box, &cursor_state, css_get_cursor_func)) {
         *cursor_ptr = cursor_state.cursor_pos;
         *dir_ptr = cursor_state.dirc;
         if (box_ptr)
@@ -3782,36 +4186,23 @@ int css_get_cursor_pos(CSSContext *s, CSSBox *box,
     }
 }
 
-static int css_box_iterate_recurse(CSSContext *s, 
-                                   CSSBox *box,
-                                   int x_parent, int y_parent, void *opaque,
-                                   CSSIterateFunc iterate_func)
+int css_box_iterate(CSSContext *s, 
+                    CSSBox *box,
+                    void *opaque, CSSIterateFunc iterate_func)
 {
-    int x0, y0;
     CSSBox *tt;
-
-    x0 = x_parent + box->x;
-    y0 = y_parent + box->y;
 
     if (box->content_type == CSS_CONTENT_TYPE_CHILDS) {
         tt = box->u.child.first;
         while (tt) {
-            if (css_box_iterate_recurse(s, tt, x0, y0, opaque, iterate_func))
+            if (css_box_iterate(s, tt, opaque, iterate_func))
                 return 1;
             tt = tt->next;
         }
     } else if (box->content_type == CSS_CONTENT_TYPE_BUFFER) {
-        return iterate_func(opaque, box, x0, y0);
+        return iterate_func(opaque, box, box->x, box->y);
     }
     return 0;
-}
-
-int css_box_iterate(CSSContext *s, CSSBox *box, 
-                    int x_parent, int y_parent, void *opaque, 
-                    CSSIterateFunc iterate_func)
-{
-    return css_box_iterate_recurse(s, box, x_parent, y_parent, 
-                                   opaque, iterate_func);
 }
 
 /* return the offset of the closest char of x position.  */
@@ -3873,8 +4264,6 @@ int css_get_offset_pos(CSSContext *s, CSSBox *box, int xc, int dir)
         return -1;
 
     /* compute offset */
-    if (box->embedding_level & 1)
-        posc = len - 1 - posc;
     for(i=0;i<len;i++) {
         if (posc == char_to_glyph_pos[i]) {
             return offsets[i];
@@ -3984,8 +4373,18 @@ void css_delete_box(CSSBox *box)
     CSSProperty *p1, *p;
 
     while (box != NULL) {
-        if (box->content_type == CSS_CONTENT_TYPE_CHILDS) {
+        switch(box->content_type) {
+        case CSS_CONTENT_TYPE_CHILDS:
             css_delete_box(box->u.child.first);
+            break;
+        case CSS_CONTENT_TYPE_STRING:
+            /* split boxes never own their content */
+            if (!box->split)
+                free((void *)box->u.buffer.start);
+            break;
+        case CSS_CONTENT_TYPE_IMAGE:
+            free(box->u.image.content_alt);
+            break;
         }
         box1 = box->next;
         a = box->attrs;

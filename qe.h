@@ -56,7 +56,9 @@ const char *pathname(char *buf, int buf_size, const char *filename);
 
 int find_resource_file(char *path, int path_size, const char *pattern);
 char *pstrcpy(char *buf, int buf_size, const char *s);
+char *pstrncpy(char *buf, int buf_size, const char *s, int len);
 char *pstrcat(char *buf, int buf_size, const char *s);
+void umemmove(unsigned int *dest, unsigned int *src, int len);
 void skip_spaces(const char **pp);
 int ustristart(const unsigned int *str, const char *val, const unsigned int **ptr);
 int strstart(const char *str, const char *val, const char **ptr);
@@ -144,36 +146,79 @@ void qe_register_cmd_line_options(CmdOptionDef *table);
 
 /* charset.c */
 
-enum Charset {
-    CHARSET_LATIN1 = 0,
-    CHARSET_UTF8,
-    CHARSET_NB
-};
+/* maximum number of bytes for a character in all the supported charsets */
+#define MAX_CHAR_BYTES 6
+
+struct CharsetDecodeState;
+
+typedef struct QECharset {
+    const char *name;
+    const char **aliases;
+    void (*decode_init)(struct CharsetDecodeState *);
+    int (*decode_func)(struct CharsetDecodeState *,
+                       const unsigned char **);
+    /* return NULL if cannot encode. Currently no state since speed is
+       not critical yet */
+    unsigned char *(*encode_func)(struct QECharset *, unsigned char *, int); 
+    u8 table_alloc; /* true if CharsetDecodeState.table must be malloced */
+    /* private data for some charsets */
+    u8 min_char, max_char;
+    const unsigned short *private_table;
+    struct QECharset *next;
+} QECharset;
+
+extern QECharset charset_utf8, charset_8859_1; /* predefined charsets */
+extern QECharset *first_charset;
+
+typedef struct CharsetDecodeState {
+    /* 256 ushort table for hyper fast decoding */
+    unsigned short *table; 
+    /* slower decode function for complicated cases */
+    int (*decode_func)(struct CharsetDecodeState *,
+                       const unsigned char **); 
+    QECharset *charset;
+} CharsetDecodeState;
 
 #define INVALID_CHAR 0xfffd
-extern const char *charset_str[CHARSET_NB];
+#define ESCAPE_CHAR  0xffff
 
 void charset_init(void);
-int unicode_to_charset(char *buf, unsigned int c, int charset);
-unsigned int charset_to_unicode(const char *buf1, int charset);
-void umemmove(unsigned int *dest, unsigned int *src, int len);
+
+void qe_register_charset(QECharset *charset);
+
+char *utf8_encode(char *q, int c);
+int utf8_decode(const char **pp);
+extern unsigned char utf8_length[256];
+
 int utf8_to_unicode(unsigned int *dest, int dest_length, 
                     const char *str);
 
-extern unsigned char utf8_length[256];
+QECharset *find_charset(const char *str);
+void charset_decode_init(CharsetDecodeState *s, QECharset *charset);
+void charset_decode_close(CharsetDecodeState *s);
 
-static inline int charset_length(unsigned int c, int charset)
+static inline int charset_decode(CharsetDecodeState *s, const char **pp)
 {
-    switch(charset) {
-    default:
-    case CHARSET_LATIN1:
-        return 1;
-    case CHARSET_UTF8:
-        return utf8_length[c];
+    const unsigned char *p;
+    int c;
+    p = *pp;
+    c = *p;
+    c = s->table[c];
+    if (c == ESCAPE_CHAR) {
+        c = s->decode_func(s, (const unsigned char **)pp);
+    } else {
+        p++;
+        *pp = p;
     }
+    return c;
 }
 
-enum Charset detect_charset (const unsigned char *buf, int size);
+QECharset *detect_charset (const unsigned char *buf, int size);
+
+void decode_8bit_init(CharsetDecodeState *s);
+unsigned char *encode_8bit(QECharset *charset, unsigned char *q, int c);
+
+int unicode_to_charset(char *buf, unsigned int c, QECharset *charset);
 
 /* arabic.c */
 int arab_join(unsigned int *line, unsigned int *ctog, int len);
@@ -325,8 +370,10 @@ typedef struct EditBuffer {
     int cur_offset;
     int file_handle; /* if the file is kept open because it is mapped,
                         its handle is there */
-    enum Charset charset;
     int flags;
+    /* charset handling */
+    CharsetDecodeState charset_state;
+    QECharset *charset;
 
     /* undo system */
     int save_log;    /* if true, each buffer operation is loged */
@@ -341,7 +388,7 @@ typedef struct EditBuffer {
     void *priv_data;
     /* return TRUE if no wait needed because event handled */
     int (*poll)(struct EditBuffer *, QEPollData *);
-    /* called when deleteing the buffer */
+    /* called when deleting the buffer */
     void (*close)(struct EditBuffer *);
 
     /* saved data from the last opened mode, needed to restore mode */
@@ -373,6 +420,8 @@ EditBuffer *eb_new(const char *name, int flags);
 void eb_free(EditBuffer *b);
 EditBuffer *eb_find(const char *name);
 EditBuffer *eb_find_file(const char *filename);
+
+void eb_set_charset(EditBuffer *b, QECharset *charset);
 int eb_nextc(EditBuffer *b, int offset, int *next_ptr);
 int eb_prevc(EditBuffer *b, int offset, int *prev_ptr);
 int eb_goto_pos(EditBuffer *b, int line1, int col1);
@@ -511,22 +560,36 @@ typedef unsigned int QEColor;
 #define QE_STYLE_BOLD         0x0002
 #define QE_STYLE_ITALIC       0x0004
 #define QE_STYLE_UNDERLINE    0x0008
+#define QE_STYLE_LINE_THROUGH 0x0010
 #define QE_STYLE_MASK         0x00ff
 
+#define NB_FONT_FAMILIES 3
+#define QE_FAMILY_SHIFT       8
 #define QE_FAMILY_MASK        0xff00
 #define QE_FAMILY_FIXED       0x0100
 #define QE_FAMILY_SERIF       0x0200
 #define QE_FAMILY_SANS        0x0300 /* sans serif */
 
+/* fallback font handling */
+#define QE_FAMILY_FALLBACK_SHIFT  16
+#define QE_FAMILY_FALLBACK_MASK   0xff0000
+
 typedef struct QEFont {
     int ascent;
     int descent;
     void *private;
+    int system_font; /* TRUE if system font */
     /* cache data */
     int style;
     int size;
     int timestamp;
 } QEFont;
+
+typedef struct QECharMetrics {
+    int font_ascent;    /* maximum font->ascent */
+    int font_descent;   /* maximum font->descent */
+    int width;          /* sum of glyph widths */
+} QECharMetrics;
 
 struct QEditScreen;
 typedef struct QEditScreen QEditScreen;
@@ -543,7 +606,9 @@ typedef struct QEDisplay {
                                int x, int y, int w, int h, QEColor color);
     QEFont *(*dpy_open_font)(QEditScreen *s, int style, int size);
     void (*dpy_close_font)(QEditScreen *s, QEFont *font);
-    int (*dpy_glyph_width)(QEditScreen *s, QEFont *font, unsigned int ch);
+    void (*dpy_text_metrics)(QEditScreen *s, QEFont *font, 
+                             QECharMetrics *metrics,
+                             const unsigned int *str, int len);
     void (*dpy_draw_text)(QEditScreen *s, QEFont *font,
                           int x, int y, const unsigned int *str, int len,
                           QEColor color);
@@ -557,7 +622,8 @@ typedef struct QEDisplay {
 struct QEditScreen {
     struct QEDisplay dpy;
     int width, height;
-    enum Charset charset; /* the charset of the TTY */
+    QECharset *charset; /* the charset of the TTY, XXX: suppress that,
+                          use a system in fonts instead */
     int media; /* media type (see CSS_MEDIA_xxx) */
     /* clip region handling */
     int clip_x1, clip_y1;
@@ -599,9 +665,21 @@ static inline void close_font(QEditScreen *s, QEFont *font)
     s->dpy.dpy_close_font(s, font);
 }
 
+static inline void text_metrics(QEditScreen *s, QEFont *font, 
+                                QECharMetrics *metrics,
+                                const unsigned int *str, int len)
+{
+    s->dpy.dpy_text_metrics(s, font, metrics, str, len);
+}
+
+/* XXX: only needed for backward compatibility */
 static inline int glyph_width(QEditScreen *s, QEFont *font, int ch)
 {
-    return s->dpy.dpy_glyph_width(s, font, ch);
+    int buf[1];
+    QECharMetrics metrics;
+    buf[0] = ch;
+    text_metrics(s, font, &metrics, buf, 1);
+    return metrics.width;
 }
 
 static inline void dpy_flush(QEditScreen *s)
@@ -657,10 +735,6 @@ enum WrapType {
 #define DIR_LTR 0
 #define DIR_RTL 1
 
-#define WF_POPUP      0x0001 /* popup window (with borders) */
-#define WF_MODELINE   0x0002 /* mode line must be displayed */
-#define WF_RSEPARATOR 0x0004 /* right window separator */
-
 typedef struct EditState {
     int offset;     /* offset of the cursor */
     /* text display state */
@@ -672,7 +746,6 @@ typedef struct EditState {
     int hex_mode;    /* true if we are currently editing hexa */
     int unihex_mode; /* true if unihex editing (hex_mode must be true too) */
     int hex_nibble;  /* current hexa nibble */
-    int mini_buffer; /* TRUE if mini buffer (single line) editing */
     int insert;
     int bidir;
     int cur_rtl;     /* TRUE if the cursor on over RTL chars */
@@ -715,12 +788,17 @@ typedef struct EditState {
                  produce the display */
     int display_invalid; /* true if the display was invalidate. Full
                             redraw should be done */
+    int show_selection;  /* if true, the selection is displayed */
     /* display area info */
     int width, height;
     int ytop, xleft;
     /* full window size, including borders */
     int x1, y1, x2, y2;
     int flags; /* display flags */
+#define WF_POPUP      0x0001 /* popup window (with borders) */
+#define WF_MODELINE   0x0002 /* mode line must be displayed */
+#define WF_RSEPARATOR 0x0004 /* right window separator */
+
     const char *prompt;
     struct QEmacsState *qe_state;
     struct QEditScreen *screen; /* copy of qe_state->screen */
@@ -847,13 +925,13 @@ typedef struct QEmacsState {
     int nb_macro_keys;
     int macro_keys_size;
     int macro_key_index; /* -1 means no macro is being executed */
-    int colorize_selection;
     int ungot_key;
     /* yank buffers */
     EditBuffer *yank_buffers[NB_YANK_BUFFERS];
     int yank_current;
     char res_path[1024];
     char status_shadow[MAX_SCREEN_WIDTH];
+    char system_fonts[NB_FONT_FAMILIES][256];
 } QEmacsState;
 
 extern QEmacsState qe_state;

@@ -1,6 +1,6 @@
 /*
  * Frame buffer low level functions for QEmacs
- * Copyright (c) 2001 Fabrice Bellard.
+ * Copyright (c) 2001, 2002 Fabrice Bellard.
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -16,13 +16,9 @@
  * License along with this library; if not, write to the Free Software
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
-#include <stdlib.h>
-#include <stdio.h>
-#include <stdarg.h>
-#include <string.h>
-
 #include "qe.h"
 #include "cfb.h"
+#include "fbfrender.h"
 
 static unsigned int cfb15_get_color(unsigned int color)
 {
@@ -61,30 +57,42 @@ static void cfb16_fill_rectangle(QEditScreen *s,
     col = (col << 16) | col;
 
     dest = cfb->base + y1 * cfb->wrap + x1 * 2;
-    for(y=0;y<h;y++) {
-        d = dest;
-        n = w;
-
-        if (((int)d & 3) != 0) {
-            ((short *)d)[0] = col;
-            d += 2;
-            n--;
+    if (color == QECOLOR_XOR) {
+        /* XXX: suppress this mess */
+        for(y=0;y<h;y++) {
+            d = dest;
+            for(n = w; n != 0; n--) {
+                ((short *)d)[0] ^= 0xffff;
+                d += 2;
+            }
+            dest += cfb->wrap;
         }
-
-        while (n >= 8) {
-            ((int *)d)[0] = col;
-            ((int *)d)[1] = col;
-            ((int *)d)[2] = col;
-            ((int *)d)[3] = col;
-            d += 16;
-            n -= 8;
+    } else {
+        for(y=0;y<h;y++) {
+            d = dest;
+            n = w;
+            
+            if (((int)d & 3) != 0) {
+                ((short *)d)[0] = col;
+                d += 2;
+                n--;
+            }
+            
+            while (n >= 8) {
+                ((int *)d)[0] = col;
+                ((int *)d)[1] = col;
+                ((int *)d)[2] = col;
+                ((int *)d)[3] = col;
+                d += 16;
+                n -= 8;
+            }
+            while (n > 0) {
+                ((short *)d)[0] = col;
+                d += 2;
+                n--;
+            }
+            dest += cfb->wrap;
         }
-        while (n > 0) {
-            ((short *)d)[0] = col;
-            d += 2;
-            n--;
-        }
-        dest += cfb->wrap;
     }
 }
 
@@ -95,27 +103,38 @@ static void cfb32_fill_rectangle(QEditScreen *s,
     unsigned char *dest, *d;
     int y, n;
     unsigned int col;
-
     col = cfb->get_color(color);
 
     dest = cfb->base + y1 * cfb->wrap + x1 * 4;
-    for(y=0;y<h;y++) {
-        d = dest;
-        n = w;
-        while (n >= 4) {
-            ((int *)d)[0] = col;
-            ((int *)d)[1] = col;
-            ((int *)d)[2] = col;
-            ((int *)d)[3] = col;
-            d += 16;
-            n -= 4;
+    if (color == QECOLOR_XOR) {
+        /* XXX: suppress this mess */
+        for(y=0;y<h;y++) {
+            d = dest;
+            for(n = w; n != 0; n--) {
+                ((short *)d)[0] ^= 0x00ffffff;
+                d += 4;
+            }
+            dest += cfb->wrap;
         }
-        while (n > 0) {
-            ((int *)d)[0] = col;
-            d += 4;
-            n--;
+    } else {
+        for(y=0;y<h;y++) {
+            d = dest;
+            n = w;
+            while (n >= 4) {
+                ((int *)d)[0] = col;
+                ((int *)d)[1] = col;
+                ((int *)d)[2] = col;
+                ((int *)d)[3] = col;
+                d += 16;
+                n -= 4;
+            }
+            while (n > 0) {
+                ((int *)d)[0] = col;
+                d += 4;
+                n--;
+            }
+            dest += cfb->wrap;
         }
-        dest += cfb->wrap;
     }
 }
 
@@ -207,43 +226,29 @@ static void cfb32_draw_glyph(QEditScreen *s1,
     }
 }
 
-static void cfb_set_font(QEditScreen *s, enum QEFontFamily family,
-                          int style, int size)
-{
-    CFBContext *cfb = s->private;
-
-    cfb->current_font = cfb->first_font;
-}
-
-static void cfb_query_font(QEditScreen *s, QEFontStruct *font)
-{
-    CFBContext *cfb = s->private;
-
-    font->ascent = cfb->current_font->font->ascent;
-    font->descent = cfb->current_font->font->descent;
-}
-
-static void cfb_draw_text(QEditScreen *s,
-                           int x, int y, const unsigned int *str, int len,
+static void cfb_draw_text(QEditScreen *s, QEFont *font,
+                           int x_start, int y, const unsigned int *str, int len,
                            QEColor color)
 {
     CFBContext *cfb = s->private;
-    unsigned char glyph_buf[32*32], *glyph_ptr;
-    UFGlyphMetrics glyph_metrics;
-    int i, x1, y1, x2, y2, wrap;
+    GlyphCache *g;
+    unsigned char *glyph_ptr;
+    int i, x1, y1, x2, y2, wrap, x;
     unsigned int cc;
 
+    x = x_start;
     for (i = 0;i < len; i++) {
         cc = str[i];
-        uf_decode_cached_glyph(cfb->current_font->font, glyph_buf,
-                               &glyph_metrics, cc);
+        g = decode_cached_glyph(s, font, cc);
+        if (!g)
+            continue;
 
-        x1 = x + glyph_metrics.x;
-        x2 = x1 + glyph_metrics.w;
-        y2 = y - glyph_metrics.y + 1;
-        y1 = y2 - glyph_metrics.h;
-        glyph_ptr = glyph_buf;
-        wrap = glyph_metrics.w;
+        x1 = x + g->x;
+        x2 = x1 + g->w;
+        y2 = y - g->y;
+        y1 = y2 - g->h;
+        glyph_ptr = g->data;
+        wrap = g->w;
 
         if (x1 >= s->clip_x1 && y1 >= s->clip_y1 &&
             x2 <= s->clip_x2 && y2 <= s->clip_y2)
@@ -270,42 +275,37 @@ static void cfb_draw_text(QEditScreen *s,
                         x2 - x1, y2 - y1, 
                         color, glyph_ptr, wrap);
     nodraw:
-        x += glyph_metrics.xincr;
+        x += g->xincr;
+    }
+
+    /* underline synthesis */
+    if (font->style & (QE_STYLE_UNDERLINE | QE_STYLE_LINE_THROUGH)) {
+        int dy, h, w;
+        h = (font->descent + 2) / 4;
+        if (h < 1)
+            h = 1;
+        w = x - x_start;
+        if (font->style & QE_STYLE_UNDERLINE) {
+            dy = (font->descent + 1) / 3;
+            fill_rectangle(s, x_start, y + dy, w, h, color);
+        }
+        if (font->style & QE_STYLE_LINE_THROUGH) {
+            dy = -(font->ascent / 2 - 1);
+            fill_rectangle(s, x_start, y + dy, w, h, color);
+        }
     }
 }
 
-void qe_load_font(QEditScreen *s, const char *filename)
-{
-    CFBContext *cfb = s->private;
-    CFBFont *f;
 
-    f = malloc(sizeof(CFBFont));
-    if (!f)
-        return;
-    f->font = uf_open(filename);
-    if (!f->font) {
-        free(f);
-        return;
-    }
-    f->next = cfb->first_font;
-    cfb->first_font = f;
+static void cfb_set_clip(QEditScreen *s,
+                         int x, int y, int w, int h)
+{
 }
 
-
-static int cfb_glyph_width(QEditScreen *s, unsigned int cc)
+int cfb_init(QEditScreen *s, 
+             void *base, int wrap, int depth, const char *font_path)
 {
     CFBContext *cfb = s->private;
-    UFGlyphMetrics glyph_metrics;
-
-    uf_decode_cached_glyph(cfb->current_font->font, NULL, &glyph_metrics, cc);
-    return glyph_metrics.xincr;
-}
-
-void cfb_init(QEditScreen *s, void *base, int wrap, int depth)
-{
-    CFBContext *cfb = s->private;
-    FindFileState *ffs;
-    char font_path[1024];
 
     cfb->base = base;
     cfb->wrap = wrap;
@@ -325,11 +325,6 @@ void cfb_init(QEditScreen *s, void *base, int wrap, int depth)
         break;
     }
 
-    s->dpy.dpy_draw_text = cfb_draw_text;
-    s->dpy.dpy_glyph_width = cfb_glyph_width;
-    s->dpy.dpy_set_font = cfb_set_font;
-    s->dpy.dpy_query_font = cfb_query_font;
-    
     switch(cfb->bpp) {
     case 2:
         s->dpy.dpy_fill_rectangle = cfb16_fill_rectangle;
@@ -342,21 +337,13 @@ void cfb_init(QEditScreen *s, void *base, int wrap, int depth)
         break;
     }
 
-    /* init font subsystem */
-    uf_init();
-    glyph_cache_init();
-    cfb->first_font = NULL;
+    s->dpy.dpy_set_clip = cfb_set_clip;
+    s->dpy.dpy_draw_text = cfb_draw_text;
 
-    ffs = find_file_open(qe_state.res_path, "*.fbf");
-    if (!ffs) {
-        fprintf(stderr, "No font found in '%s' - exiting\n", 
-                qe_state.res_path);
-        exit(1);
-    }
-
-    for(;;) {
-        if (find_file_next(ffs, font_path, sizeof(font_path)))
-            break;
-        qe_load_font(s, font_path);
-    }
+    /* fbf font handling init */
+    s->dpy.dpy_text_metrics = fbf_text_metrics;
+    s->dpy.dpy_open_font = fbf_open_font;
+    s->dpy.dpy_close_font = fbf_close_font;
+    
+    return fbf_render_init(font_path);
 }

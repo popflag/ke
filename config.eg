@@ -16,6 +16,11 @@ global_set_key("C-x s", "set-style");
 // set X11 display size
 set_display_size(80, 50);
 
+// set X11 fonts and fall backs
+set_system_font("fixed", "fixed,unifont");
+set_system_font("sans", "helvetica,unifont");
+set_system_font("serif", "times,unifont");
+
 // simple styles
 set_style("mode-line", "background-color", "white");
 set_style("comment", "font-family", "sans");

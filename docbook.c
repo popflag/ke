@@ -17,6 +17,7 @@
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 #include "qe.h"
+#include "css.h"
 
 extern const char docbook_style[];
 
@@ -32,7 +33,7 @@ static int docbook_mode_probe(ModeProbeData *p1)
 
 static int docbook_mode_init(EditState *s, ModeSavedData *saved_data)
 {
-    return gxml_mode_init(s, saved_data, 0, docbook_style);
+    return gxml_mode_init(s, saved_data, XML_IGNORE_CASE | XML_DOCBOOK, docbook_style);
 }
 
 ModeDef docbook_mode;

@@ -53,8 +53,9 @@ enum CSSProperties {
 #define CSS_FONT_WEIGHT_LIGHTER 3
     CSS_font_size,
     CSS_text_decoration,
-#define CSS_TEXT_DECORATION_NONE       0
-#define CSS_TEXT_DECORATION_UNDERLINE  1
+#define CSS_TEXT_DECORATION_NONE         0
+#define CSS_TEXT_DECORATION_UNDERLINE    1
+#define CSS_TEXT_DECORATION_LINE_THROUGH 2
     CSS_text_align,
 #define CSS_TEXT_ALIGN_LEFT    0
 #define CSS_TEXT_ALIGN_RIGHT   1
@@ -170,6 +171,13 @@ enum CSSProperties {
 #define CSS_LIST_STYLE_POSITION_INSIDE  1
     CSS_counter_reset,
     CSS_counter_increment,
+    CSS_bidi_mode, /* qemacs extension */
+#define CSS_BIDI_MODE_NORMAL            0
+#define CSS_BIDI_MODE_TEST              1
+    CSS_left,
+    CSS_top,
+    CSS_right,
+    CSS_bottom,
     NB_PROPERTIES,
 };
 
@@ -181,6 +189,9 @@ typedef unsigned int CSSColor;
 typedef struct CSSPropertyDef {
     const char *name;
     unsigned short struct_offset; /* in CSSState */
+    unsigned char storage;
+#define CSS_STORAGE_INT     0
+#define CSS_STORAGE_PTR     1
     unsigned int type;
 #define CSS_TYPE_AUTO          0x80000000
 #define CSS_TYPE_NOINHERIT     0x40000000
@@ -252,8 +263,10 @@ typedef enum CSSIdent {
     CSS_ID_NIL = 0,
     CSS_ID_ALL = 1,    /* '*' ident */
 #define CSSID(id) CSS_ID_ ## id,
+#define CSSIDSTR(id, str) CSS_ID_ ## id,
 #include "cssid.h"
 #undef CSSID
+#undef CSSIDSTR
 } CSSIdent;
 
 typedef struct CSSIdentEntry {
@@ -314,24 +327,37 @@ struct CSSBox {
        childs */
     CSSRect bbox;
     /* layout info */
-    int x, y; /* content position, relative to the content origin of the parent box */
+    int x, y; /* absolute content position. XXX: currently also
+                 relative to parent in the layout */
     int width, height; /* content width & height */
-    /* inline specific layout. Not useful in factXXX: use an union, or merge with padding_xx */
+    /* inline specific layout. Not useful in fact XXX: use an union,
+       or merge with padding_xx */
     unsigned short padding_top;
     unsigned short padding_bottom;
+    unsigned short ascent; /* cannot use font ascent in case of
+    fallback XXX: find a way to suppress this field */
     unsigned char embedding_level; /* from layout: bidir embedding level */
     unsigned char content_type;
-    /* true if the content ends with eol. (used in
-       CSS_CONTENT_TYPE_BUFFER to display the cursor */
-    unsigned char content_eol;
-    /* true if there was a space in the previous box (useful in inline
-       formatting context) */
-    unsigned char last_space;
 #define CSS_CONTENT_TYPE_CHILDS  0
 #define CSS_CONTENT_TYPE_BUFFER  1
 #define CSS_CONTENT_TYPE_STRING  2
 #define CSS_CONTENT_TYPE_IMAGE   3
-    struct CSSBox *parent;
+    /* true if the content ends with eol. (used in
+       CSS_CONTENT_TYPE_BUFFER to display the cursor */
+    unsigned char content_eol:1;
+    unsigned char absolute_pos:1; /* true if absolute position (only
+                                     meaningful during layout */
+    unsigned char split:1;        /* true if this box is a splitted box
+                                     (no need to free its content) */
+    /* true if there was a space in the previous box (useful in inline
+       formatting context) */
+    unsigned char last_space;
+    /* next inline box in an inline formatting context. Only used
+       during bidi pass, so we could this field in another field to
+       save space */
+    struct CSSBox *next_inline; 
+    /* parent box */
+    struct CSSBox *parent; 
     union {
         struct {
             struct CSSBox *last;  /* used only when building the tree */
@@ -342,6 +368,9 @@ struct CSSBox {
             unsigned long start;       /* start of text */
             unsigned long end;         /* end of text */
         } buffer;
+        struct {
+            char *content_alt;         /* alternate content */
+        } image;
     } u;
 };
 
@@ -386,10 +415,19 @@ typedef struct CSSState {
     int column_span;
     int row_span;
     int list_style_position;
+    int bidi_mode;
+    int left;
+    int top;
+    int right;
+    int bottom;
     /* after hash_next, no hashing or bulk comparisons are done */
     struct CSSState *hash_next;
-    char *content;
-    char *content_alt;
+    /* set of complex properties which are handled once after the
+       cascade is done */
+    struct CSSProperty *content;
+    struct CSSProperty *content_alt;
+    struct CSSProperty *counter_reset;
+    struct CSSProperty *counter_increment;
 } CSSState;
 
 /* style sheet handling */
@@ -447,11 +485,36 @@ typedef struct CSSStyleSheet {
     CSSStyleSheetEntry *tag_hash[CSS_TAG_HASH_SIZE];
 } CSSStyleSheet;
 
+typedef struct {
+    const char *ptr;
+    int line_num;
+    const char *filename;
+    int ignore_case; /* true if case must be ignored (convert to lower case) */
+} CSSParseState;
+
 CSSStyleSheet *css_new_style_sheet(void);
-void css_parse_style_sheet(CSSStyleSheet *s, const char *buffer);
+void css_parse_style_sheet_str(CSSStyleSheet *s, const char *buffer, int flags);
+void css_parse_style_sheet(CSSStyleSheet *s, CSSParseState *b);
 void css_free_style_sheet(CSSStyleSheet *s);
 void css_dump_style_sheet(CSSStyleSheet *s);
 void css_merge_style_sheet(CSSStyleSheet *s, CSSStyleSheet *a);
+
+CSSProperty *css_parse_properties(CSSParseState *b, const char *props_str);
+void css_add_prop_values(CSSProperty ***last_prop, 
+                         int property_index, 
+                         int nb_values, CSSPropertyValue *val_ptr);
+void css_add_prop(CSSProperty ***last_prop, 
+                  int property_index, CSSPropertyValue *val_ptr);
+void css_add_prop_unit(CSSProperty ***last_prop, 
+                       int property_index, int type, int val);
+void css_add_prop_int(CSSProperty ***last_prop, 
+                      int property_index, int val);
+CSSStyleSheetEntry *add_style_entry(CSSStyleSheet *s,
+                                    CSSSimpleSelector *ss,
+                                    int media);
+void add_attribute(CSSStyleSheetAttributeEntry ***last_attr,
+                   CSSIdent attr, int op, const char *value);
+int get_font_size(int i);
 
 /* CSS creating, layout and display */
 
@@ -469,6 +532,12 @@ typedef struct CSSCounterValue {
 typedef struct CSSContext {
     CSSStyleSheet *style_sheet;
     QEditScreen *screen;
+    /* various default settings */
+    /* XXX: use style sheet ? */
+    int selection_bgcolor;
+    int selection_fgcolor;
+    int default_bgcolor;
+    
     /* edit buffer */
     EditBuffer *b;
     /* selection handling */
@@ -491,7 +560,10 @@ typedef struct CSSContext {
     CSSState *hash_props[PROPS_HASH_SIZE]; 
 } CSSContext;
 
+/* document managing */
+
 void css_init(void);
+
 CSSContext *css_new_document(QEditScreen *screen,
                              EditBuffer *b);
 void css_delete_document(CSSContext *s);
@@ -501,17 +573,19 @@ int css_layout(CSSContext *s, CSSBox *box, int width,
                CSSAbortFunc *abort_func, void *abort_opaque);
 void css_display(CSSContext *s, CSSBox *box, 
                  CSSRect *clip_box, int dx, int dy);
+
+/* cursor/edition handling */
 int box_get_text(CSSContext *s,
                  unsigned int *line_buf, int max_size, 
                  int *offsets, CSSBox *box);
 int css_get_cursor_pos(CSSContext *s, CSSBox *box, 
                        CSSBox **box_ptr, int *x0_ptr, int *y0_ptr,
                        CSSRect *cursor_ptr, int *dir_ptr, 
-                       int offset, int x0, int y0);
+                       int offset);
 int css_get_offset_pos(CSSContext *s, CSSBox *box, int xc, int dir);
 
 typedef int (*CSSIterateFunc)(void *opaque, CSSBox *box, int x0, int y0);
-int css_box_iterate(CSSContext *s, CSSBox *box, int x_parent, int y_parent, void *opaque, 
+int css_box_iterate(CSSContext *s, CSSBox *box, void *opaque, 
                     CSSIterateFunc iterate_func);
 
 
@@ -533,11 +607,16 @@ void css_dump(CSSBox *box);
 struct XMLState;
 typedef struct XMLState XMLState;
 
-#define XML_HTML 0x0001
+#define XML_HTML        0x0001 /* enable html tag interpretation which cannot
+                                  be specified in a stylesheet */
+#define XML_IGNORE_CASE 0x0002 /* ignore case for both xml/css tag parsing */
+#define XML_DOCBOOK     0x0004 /* programlisting is handled as PRE */
+#define XML_HTML_SYNTAX 0x0008 /* modify xml parser to accept HTML syntax */
 
-XMLState *xml_begin(CSSStyleSheet *style_sheet, int flags, 
-                    CSSAbortFunc *abort_func, void *abort_opaque);
-int xml_parse(XMLState *s, char *buf);
+XMLState *xml_begin(CSSStyleSheet *style_sheet, int flags,
+                    CSSAbortFunc *abort_func, void *abort_opaque, 
+                    const char *filename, QECharset *charset);
+int xml_parse(XMLState *s, char *buf, int buf_len);
 CSSBox *xml_end(XMLState *s);
 
 CSSBox *xml_parse_buffer(EditBuffer *b, int offset_start, int offset_end, 
@@ -547,5 +626,19 @@ int find_entity(const char *str);
 const char *find_entity_str(int code);
 #endif
 
-/* XXX: suppress that */
+/* The following functions must be provided by the user */
+
+/* error reporting during parsing */
 void html_error(int line_num, const char *fmt, va_list ap);
+
+void css_error(const char *filename, int line_num, const char *msg);
+
+/* file handling (for external scripts/css) */
+struct CSSFile;
+typedef struct CSSFile CSSFile;
+
+CSSFile *css_open(CSSContext *s, const char *filename);
+int css_filesize(CSSFile *f);
+int css_read(CSSFile *f, unsigned char *buf, int size);
+void css_close(CSSFile *f);
+

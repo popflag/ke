@@ -719,9 +719,6 @@ quote:after {
     content: close-quote;
 }
 
-/* qemacs additions */
-book { background-color: #bbb; }
-
 @media print {
     articleinfo,
     bookinfo,
