@@ -1,9 +1,4 @@
-- merge OGU patches
-
-- undo
-
 - fix wrap/multiline bugs
-
-- Yank buffer handled as EditBuffer
-
-- Multi buffer mode if needed by someone
+- colorize (will come naturally after wrapmultilines bug fixes)
+- add completion based on input method system
+- better bidir cursor logic ?

@@ -3,8 +3,8 @@ QEmacs is a *very* small editor targetted at embedded systems or
 debugging. Although it is very small, it has some very interesting
 features that even big editors lack :
 
-- Full screen editor with an emacs compatible key subset and emacs
-  look and feel.
+- Full screen editor with an emacs compatible key subset (including
+  undo and incremental search) and emacs look and feel.
 
 - Can edit files of hundreds of Megabytes without being slow by using
   a highly optimized internal representation and by mmaping the file.
@@ -14,15 +14,18 @@ features that even big editors lack :
 
 - Bidirectional editing respecting the Unicode Bidir algorithm.
 
-- Hexadecimal editing mode with insertion and block commands. Can
-  editing binary files as well as text files.
+- Can optionnaly contain input methods for most languages, including
+  Chinese.
+
+- Hexadecimal editing mode with insertion and block commands. Unicode
+  hexa editing possible too.
 
 - Works on any VT100 terminals without termcap.
 
-- About 21KB big.
+- About 23KB big.
 
 ----------------------------------------------------------
-                        Keys
+                     Key Bindings
 ----------------------------------------------------------
 
 (M = meta, C = ctrl)
@@ -51,7 +54,9 @@ C-space      : Mark begin region
 C-w          : Kill region
 M-w          : Copy region
 C-y          : Yank (Paste)
+M-y          : Yank previous yank buffer
 C-k          : Kill line
+C-_          : Undo
 C-q          : Insert raw char
 left / right : Cursor left/right
 up / down    : Cursor up/down
@@ -60,12 +65,12 @@ next         : Next page
 C-left       : Word left
 C-right      : Word right
 
-Hex edit specific:
+Hex/Ascii edit specific:
 
 tab          : Toggle hexa/ascii
 C-left       : Reduce width
 C-right      : Increase width
-C-s / C-r    : Hex search
+C-s / C-r    : Hex/Ascii search
 
 Search specific:
 
@@ -77,10 +82,12 @@ C-c          : Toggle case insensitive search
 C-q          : Insert raw char
 C-g          : interrupt search
 
-i18n specific (temporary bindings):
+i18n specific:
 
-C-x f        : Cycle charset
-C-x b        : Toggle bidirectionnal editing
+C-x RET f    : Cycle charset
+C-x RET b    : Toggle bidirectionnal editing
+C-x RET C-\  : Select input method
+C-\          : Switch between selected input method and default one.
 
 ----------------------------------------------------------
                      UTF8 Howto

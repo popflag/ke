@@ -122,3 +122,33 @@ int unicode_width(unsigned int ucs)
      (ucs >= 0xff00 && ucs <= 0xff5f) || /* Fullwidth Forms */
      (ucs >= 0xffe0 && ucs <= 0xffe6));
 }
+
+/* detect the charset. Actually only UTF8 is detected */
+enum Charset detect_charset (const unsigned char *buf, int size)
+{
+    int i, l, c, has_utf8;
+
+    has_utf8 = 0;
+    for(i = 0; i < size;) {
+        c = buf[i++];
+        if (c >= 0x80 && c < 0xc0)
+            goto no_utf8;
+        l = utf8_length[c];
+        while (l > 1) {
+            has_utf8 = 1;
+            if (i == size)
+                goto no_utf8;
+            c = buf[i++];
+            if (!(c >= 0x80 && c < 0xc0)) {
+            no_utf8:
+                has_utf8 = 0;
+                break;
+            }
+            l--;
+        }
+    }
+    if (has_utf8)
+        return CHARSET_UTF8;
+    else
+        return CHARSET_LATIN1;
+}

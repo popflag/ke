@@ -33,82 +33,16 @@
 #include "qe.h"
 #include "qfribidi.h"
 
-#define MAX_PAGE_SIZE 4096
-
-#define PG_READ_ONLY  0x0001 /* the page is read only */
-#define PG_VALID_POS  0x0002 /* set if the nb_lines / col fields are up to date */
-
-typedef struct Page {
-    int size; /* data size */ 
-    u8 *data;
-    int flags;
-    /* the following are needed to handle line / column computation */
-    int nb_lines; /* Number of '\n' in data */
-    int col;      /* Number of chars since the last '\n' */
-} Page;
-
-typedef struct EditBuffer {
-    Page *page_table;
-    int nb_pages;
-    int mark;       /* current mark (moved with text) */
-    int total_size; /* total size of the buffer */
-    int modified;
-    /* page cache */
-    Page *cur_page;
-    int cur_offset;
-    int file_handle; /* if the file is kept open because it is mapped,
-                        its handle is there */
-    enum Charset charset;
-} EditBuffer;
-
-/* the log buffer is used for the undo operation */
-enum LogOperation {
-    LOGOP_WRITE,
-    LOGOP_INSERT,
-    LOGOP_DELETE,
-};
-
-typedef struct LogBuffer {
-    struct LogBuffer *next;
-    enum LogOperation op;
-    int offset;
-    int size;
-    u8 data[1];
-} LogBuffer;
+#define NB_YANK_BUFFERS 10
 
 const char *charset_str[2] = {
-    "ISO_8859-1",
+    "8859-1",
     "UTF8",
 };
 
-typedef struct EditState {
-    EditBuffer b;
-    int offset;     /* offset of the cursor */
-    /* on screen */
-    int line_top; /* character on top of the screen */
-    int offset_top; 
-    int insert;
-    /* yank buffer */
-    u8 *yank_buffer;
-    int yank_buffer_size;
-    /* file info */
-    char filename[256];
-    char *name;
-    /* mode specific info */
-    int mode_num;
-    int disp_width;  /* width in hex or ascii mode */
-    int hex_mode; /* for hex mode : select hex or ascii column */
-    int hex_nibble;
-    int mini_buffer; /* TRUE if mini buffer (single line) editing */
-    int abort;
-    int bidir;
-    /* display area info */
-    int width, height;
-    int ytop;
-    int show_status;
-    const char *prompt;
-    struct Screen *screen;
-} EditState;
+/* yank buffers */
+EditBuffer yank_buffers[NB_YANK_BUFFERS];
+int yank_current;
 
 typedef struct ModeDef {
     const char *name;
@@ -121,29 +55,13 @@ typedef struct KeyDef {
     void (*action)(EditState *s, int val);
 } KeyDef;
 
-typedef struct Screen {
-    int width, height;
-    unsigned int *screen; /* the screen is stored in unicode */
-    enum Charset charset; /* the charset of the TTY */
-} Screen;
-
 void display_text(EditState *s);
 void display_hex(EditState *s);
 void bidir_move_to(EditState *s, int offset, int *offset_ptr, int dir);
-
-/* tty interface */
-
-#define KEY_META(c) ((c) | 0xe000)
-#define KEY_ESC1(c) ((c) | 0xe100)
-#define KEY_CTRLX(c) ((c) | 0xe200)
-#define KEY_CTRL(c) ((c) & 0x1f)
-#define KEY_SPECIAL(c) (((c) >= 0xe000 && (c) < 0xf000) || ((c) >= 0 && (c) < 32))
-
-int get_unicode_key(void);
-int get_key(void);
 void print_at(EditState *s, int y, const unsigned int *str);
 void print_at_byte(EditState *s, int y, const char *str);
-void put_status(EditState *s, const char *fmt, ...);
+static int to_hex(int key);
+int edit_line(char *buf, int buf_size, const char *input, const char *prompt);
 
 enum {
     MODE_TEXT,
@@ -151,6 +69,7 @@ enum {
     MODE_HEX,
     MODE_LINE,
     MODE_NB,
+    MODE_CYCLE,
 };
 
 ModeDef mode_table[] = {
@@ -159,472 +78,92 @@ ModeDef mode_table[] = {
     { "hex", display_hex },
     { "line", display_text },
 };
+
+
+int default_input(int *match_len_ptr, 
+                  const u8 *data, const unsigned int *buf, int len)
+{
+    return INPUTMETHOD_NOMATCH;
+}
+
+int unicode_input(int *match_len_ptr, 
+                  const u8 *data, const unsigned int *buf, int len)
+{
+    int i, h, c;
+    if (buf[0] != 'x')
+        return INPUTMETHOD_NOMATCH;
+
+    c = 0;
+    if (len > 5)
+        len = 5;
+    for(i=1;i<len;i++) {
+        h = to_hex(buf[i]);
+        if (h == -1)
+            return INPUTMETHOD_NOMATCH;
+        c = (c << 4) | h;
+    }
+    if (len == 5) {
+        *match_len_ptr = len;
+        return c;
+    } else {
+        return INPUTMETHOD_MORECHARS;
+    }
+}
+
+#ifdef CONFIG_ALL_KMAPS
+int kmap_input(int *match_len_ptr, 
+               const u8 *data, const unsigned int *buf, int len)
+{
+    const u8 *p;
+    int c, i, l, l1, match_len, match_char, match_count, match_real_len;
     
-/************************************************************/
-/* undo buffer */
-
-void eb_addlog(EditBuffer *b, enum LogOperation op, 
-               int offset, int size)
-{
-}
-
-/************************************************************/
-/* basic access to the edit buffer */
-
-void eb_insert(EditBuffer *b, int offset, u8 *buf, int size);
-
-/* find a page at a given offset */
-static Page *find_page(EditBuffer *b, int *offset_ptr)
-{
-    Page *p;
-    int offset;
-
-    offset = *offset_ptr;
-    if (b->cur_page && offset >= b->cur_offset && 
-        offset < b->cur_offset + b->cur_page->size) {
-        /* use the cache */
-        *offset_ptr -= b->cur_offset;
-        return b->cur_page;
-    } else {
-        p = b->page_table;
-        while (offset >= p->size) {
-            offset -= p->size;
-            p++;
-        }
-        b->cur_page = p;
-        b->cur_offset = *offset_ptr - offset;
-        *offset_ptr = offset;
-        return p;
-    }
-}
-
-/* prepare a page to be written */
-static void update_page(Page *p)
-{
-    u8 * buf;
-    /* if the page is read only, copy it */
-    if (p->flags & PG_READ_ONLY) {
-        buf = malloc(p->size);
-        /* XXX: should return an error */
-        if (!buf)
-            return;
-        memcpy(buf, p->data,p->size);
-        p->data = buf;
-        p->flags &= ~PG_READ_ONLY;
-    }
-    p->flags &= ~PG_VALID_POS;
-}
-
-/* Read or write in the buffer. We must have 0 <= offset < b->total_size */
-void eb_rw(EditBuffer *b, int offset, u8 *buf, int size, int do_write)
-{
-    Page *p;
-    int len;
-
-    if (size == 0)
-        return;
-
-    if (do_write)
-	eb_addlog(b, LOGOP_WRITE, offset, size);	
-    
-    p = find_page(b, &offset);
-    while (size > 0) {
-        len = p->size - offset;
-        if (len > size)
-            len = size;
-        if (do_write) {
-            update_page(p);
-            memcpy(p->data + offset, buf, len);
-        } else {
-            memcpy(buf, p->data + offset, len);
-        }
-        buf += len;
-        size -= len;
-        offset += len;
-        if (offset >= p->size) {
-            p++;
-            offset = 0;
-        }
-    }
-}
-
-/* We must have: 0 <= offset < b->total_size */
-void eb_read(EditBuffer *b, int offset, u8 *buf, int size)
-{
-    eb_rw(b, offset, buf, size, 0);
-}
-
-/* Note: eb_write can be used to insert after the end of the buffer */
-void eb_write(EditBuffer *b, int offset, u8 *buf, int size)
-{
-    int len;
-
-    if ((offset + size) > b->total_size) {
-        len = b->total_size - offset;
-        eb_rw(b, offset, buf, len, 1);
-        size -= len;
-        buf += len;
-        eb_insert(b, offset, buf, size);
-    } else {
-        eb_rw(b, offset, buf, size, 1);
-    }
-    b->modified = 1;
-}
-
-/* internal function for insertion */
-static void eb_insert1(EditBuffer *b, int page_index, u8 *buf, int size)
-{
-    int len, n;
-    Page *p;
-
-    if (page_index < b->nb_pages) {
-        p = b->page_table + page_index;
-        len = MAX_PAGE_SIZE - p->size;
-        if (len > size)
-            len = size;
-        if (len > 0) {
-            update_page(p);
-            p->data = realloc(p->data, p->size + len);
-            memmove(p->data + len, 
-                    p->data, p->size);
-            memcpy(p->data, buf + size - len, len);
-            size -= len;
-            p->size += len;
-        }
-    }
-    
-    /* now add new pages if necessary */
-    
-    n = (size + MAX_PAGE_SIZE - 1) / MAX_PAGE_SIZE;
-    if (n > 0) {
-        b->nb_pages += n;
-        b->page_table = realloc(b->page_table, b->nb_pages * sizeof(Page));
-        p = b->page_table + page_index;
-        memmove(p + n, p, 
-                sizeof(Page) * (b->nb_pages - n - page_index));
-        while (size > 0) {
-            len = size;
-            if (len > MAX_PAGE_SIZE)
-                len = MAX_PAGE_SIZE;
-            p->size = len;
-            p->data = malloc(len);
-            p->flags = 0;
-            memcpy(p->data, buf, len);
-            buf += len;
-            size -= len;
-            p++;
-        }
-    }
-}
-
-/* We must have : 0 <= offset <= b->total_size */
-void eb_insert(EditBuffer *b, int offset, u8 *buf, int size)
-{
-    int len, len_out, page_index;
-    Page *p;
-
-    /* mark handling */
-    if (b->mark >= offset)
-        b->mark += size;
-    b->total_size += size;
-    b->modified = 1;
-    eb_addlog(b, LOGOP_INSERT, offset, size);
-
-    /* find the correct page */
-    p = b->page_table;
-    if (offset > 0) {
-        offset--;
-        p = find_page(b, &offset);
-        offset++;
-
-        /* compute what we can insert in current page */
-        len = MAX_PAGE_SIZE - offset;
-        if (len > size)
-            len = size;
-        /* number of bytes to put in next pages */
-        len_out = p->size + len - MAX_PAGE_SIZE;
-        page_index = p - b->page_table;
-        if (len_out > 0)
-            eb_insert1(b, page_index + 1, 
-                       p->data + p->size - len_out, len_out);
-        else
-            len_out = 0;
-        /* now we can insert in current page */
-        if (len > 0) {
-            p = b->page_table + page_index;
-            update_page(p);
-            p->size += len - len_out;
-            p->data = realloc(p->data, p->size);
-            memmove(p->data + offset + len, 
-                    p->data + offset, p->size - (offset + len));
-            memcpy(p->data + offset, buf, len);
-            buf += len;
-            size -= len;
-        }
-    } else {
-        page_index = -1;
-    }
-    /* insert the remaining data in the next pages */
-    if (size > 0)
-        eb_insert1(b, page_index + 1, buf, size);
-
-    /* the page cache is no longer valid */
-    b->cur_page = NULL;
-}
-
-/* We must have : 0 <= offset <= b->total_size */
-void eb_delete(EditBuffer *b, int offset, int size)
-{
-    int n, len;
-    Page *del_start, *p;
-
-    if (offset >= b->total_size)
-        return;
-
-    /* mark handling */
-    if (b->mark >= offset) {
-        b->mark -= size;
-        if (b->mark < offset)
-            b->mark = offset;
-    }
-    b->total_size -= size;
-    b->modified = 1;
-    eb_addlog(b, LOGOP_DELETE, offset, size);
-
-    /* find the correct page */
-    p = find_page(b, &offset);
-    n = 0;
-    del_start = NULL;
-    while (size > 0) {
-        len = p->size - offset;
-        if (len > size)
-            len = size;
-        if (len == p->size) {
-            if (!del_start)
-                del_start = p;
-            /* we cannot free if read only */
-            if (!(p->flags & PG_READ_ONLY))
-                free(p->data);
-            p++;
-            offset = 0;
-            n++;
-        } else {
-            update_page(p);
-            memmove(p->data + offset, p->data + offset + len, 
-                    p->size - offset - len);
-            p->size -= len;
-            p->data = realloc(p->data, p->size);
-            offset += len;
-            if (offset >= p->size) {
-                p++;
-                offset = 0;
-            }
-        }
-        size -= len;
-    }
-
-    /* now delete the requested pages */
-    if (n > 0) {
-        b->nb_pages -= n;
-        memmove(del_start, del_start + n, 
-                (b->page_table + b->nb_pages - del_start) * sizeof(Page));
-        b->page_table = realloc(b->page_table, b->nb_pages * sizeof(Page));
-    }
-
-    /* the page cache is no longer valid */
-    b->cur_page = NULL;
-}
-
-void eb_flush(EditBuffer *b)
-{
-    eb_delete(b, 0, b->total_size);
-    if (b->file_handle > 0)
-        close(b->file_handle);
-
-    memset(b, 0, sizeof(EditBuffer));
-}
-
-/************************************************************/
-/* charset handling  */
-
-/************************************************************/
-/* line related functions */
-
-int eb_nextc(EditBuffer *b, int offset, int *next_ptr)
-{
-    u8 buf[10];
-    int ch, len;
-
-    if (offset >= b->total_size) {
-        offset = b->total_size;
-        ch = '\n';
-    } else {
-        eb_read(b, offset++, buf, 1);
-        len = charset_length(buf[0], b->charset) - 1;
-        if (len > 0) {
-            if ((offset + len) > b->total_size) {
-                ch = buf[0];
-                goto the_end;
-            }
-            eb_read(b, offset, buf + 1, len);
-            offset += len;
-        }
-        ch = charset_to_unicode(buf, b->charset);
-    }
- the_end:
-    if (next_ptr)
-        *next_ptr = offset;
-    return ch;
-}
-
-int eb_prevc(EditBuffer *b, int offset, int *prev_ptr)
-{
-    int ch;
-    u8 buf[10], *q;
-
-    if (offset <= 0) {
-        offset = 0;
-        ch = '\n';
-    } else {
-        /* XXX: it cannot be generic here. Should use the
-           line/column system to be really generic */
-        offset--;
-        q = buf + sizeof(buf) - 1;
-        eb_read(b, offset, q, 1);
-        if (b->charset == CHARSET_UTF8) {
-            while (*q >= 0x80 && *q < 0xc0) {
-                if (offset == 0 || q == buf) {
-                    /* error : take only previous char */
-                    offset += buf - 1 - q;
-                    ch = buf[sizeof(buf) - 1];
-                    goto the_end;
-                }
-                offset--;
-                q--;
-                eb_read(b, offset, q, 1);
-            }
-            ch = charset_to_unicode(q, b->charset);
-        } else {
-            ch = *q;
-        }
-    }
- the_end:
-    if (prev_ptr)
-        *prev_ptr = offset;
-    return ch;
-}
-
-/* return the number of lines and column position for a buffer */
-void get_pos(u8 *buf, int size, int *line_ptr, int *col_ptr, int charset)
-{
-    u8 *p, *p1, *lp;
-    int line, len, col;
-
-    line = 0;
-    p = buf;
-    lp = p;
-    p1 = p + size;
+    p = data;
+    match_len = 0;
+    match_real_len = 0;
+    match_char = 0;
+    match_count = 0;
     for(;;) {
-        p = memchr(p, '\n', p1 - p);
-        if (!p)
+        c = (p[0] << 8) | p[1];
+        if (c == 0)
             break;
-        p++;
-        lp = p;
-        line++;
-    }
-    /* now compute number of chars (potential problem if out of block,
-       but for UTF8 it works) */
-    col = 0;
-    while (lp < p1) {
-        len = charset_length(*lp, charset);
-        lp += len;
-        col++;
-    }
-    *line_ptr = line;
-    *col_ptr = col;
-}
-
-int eb_goto_pos(EditBuffer *b, int line1, int col1)
-{
-    Page *p, *p_end;
-    int line2, col2, line, col, offset, offset1;
-    u8 *q, *q_end;
-
-    line = 0;
-    col = 0;
-    offset = 0;
-    p = b->page_table;
-    p_end = b->page_table + b->nb_pages;
-    while (p < p_end) {
-        if (!(p->flags & PG_VALID_POS)) {
-            p->flags |= PG_VALID_POS;
-            get_pos(p->data, p->size, &p->nb_lines, &p->col, b->charset);
+        l1 = p[2];
+        l = l1;
+        if (l > len)
+          l = len;
+        for(i=0;i<l;i++) {
+          if (p[3+i] != buf[i])
+            goto no_match;
         }
-        line2 = line + p->nb_lines;
-        if (p->nb_lines)
-            col2 = 0;
-        col2 = col + p->col;
-        if (line2 > line1 || (line2 == line1 && col2 >= col1)) {
-            /* compute offset */
-            q = p->data;
-            q_end = p->data + p->size;
-            /* seek to the correct line */
-            while (line < line1) {
-                col = 0;
-                q = memchr(q, '\n', q_end - q) + 1;
-                line++;
-            }
-            /* test if we want to go after the end of the line */
-            offset += q - p->data;
-            while (col < col1 && eb_nextc(b, offset, &offset1) != '\n') {
-                col++;
-                offset = offset1;
-            }
-            return offset;
+        if (l == match_len) {
+            match_count++;
+        } else if (l > match_len) {
+            match_len = l;
+            match_real_len = l1;
+            match_char = c;
+            match_count = 1;
         }
-        line = line2;
-        col = col2;
-        offset += p->size;
-        p++;
+    no_match:
+        p += 3 + l1;
     }
-    return b->total_size;
-}
-        
-int eb_get_pos(EditBuffer *b, int *line_ptr, int *col_ptr, int offset)
-{
-    Page *p, *p_end;
-    int line, col, line1, col1;
 
-    line = 0;
-    col = 0;
-    p = b->page_table;
-    p_end = p + b->nb_pages;
-    for(;;) {
-        if (p >= p_end)
-            goto the_end;
-        if (offset < p->size)
-            break;
-        if (!(p->flags & PG_VALID_POS)) {
-            p->flags |= PG_VALID_POS;
-            get_pos(p->data, p->size, &p->nb_lines, &p->col, b->charset);
-        }
-        line += p->nb_lines;
-        if (p->nb_lines)
-            col = 0;
-        col += p->col;
-        offset -= p->size;
-        p++;
+    if (match_len == 0) {
+        return INPUTMETHOD_NOMATCH;
+    } else if (match_count > 1 || match_real_len > len) {
+        return INPUTMETHOD_MORECHARS;
+    } else {
+        *match_len_ptr = match_len;
+        return match_char;
     }
-    get_pos(p->data, offset, &line1, &col1, b->charset);
-    line += line1;
-    if (line1)
-        col = 0;
-    col += col1;
- the_end:
-    *line_ptr = line;
-    *col_ptr = col;
-    return line;
 }
+#endif
+
+#ifndef CONFIG_ALL_KMAPS
+const InputMethod input_methods[] = {
+    { "default", default_input, NULL },
+    { "unicode", unicode_input, NULL },
+    { NULL },
+};
+#endif
 
 /* basic editing functions */
 void do_bof(EditState *s, int dummy)
@@ -639,9 +178,16 @@ void do_eof(EditState *s, int dummy)
 
 void do_bol(EditState *s, int dummy)
 {
-    int line, col;
-    eb_get_pos(&s->b, &line, &col, s->offset);
-    s->offset = eb_goto_pos(&s->b, line, 0);
+    int c, offset1;
+
+    for(;;) {
+        if (s->offset <= 0)
+            break;
+        c = eb_prevc(&s->b, s->offset, &offset1);
+        if (c == '\n')
+            break;
+        s->offset = offset1;
+    }
 }
 
 void do_eol(EditState *s, int dummy)
@@ -681,7 +227,7 @@ int isword(int c)
     return (c >= 'a' && c <= 'z') ||
         (c >= 'A' && c <= 'Z') ||
         (c >= '0' && c <= '9') ||
-        (c == '_');
+        (c == '_') || (c >= 128);
 }
 
 static void word_right(EditState *s, int w)
@@ -759,6 +305,9 @@ void do_backspace(EditState *s, int dummy)
     if (offset1 < s->offset) {
         eb_delete(&s->b, offset1, s->offset - offset1);
         s->offset = offset1;
+        /* special case for composing */
+        if (s->compose_len > 0)
+            s->compose_len--;
     }
 }
 
@@ -843,22 +392,69 @@ void do_char(EditState *s, int key)
                 s->offset++;
         }
     } else {
-        int cur_ch, len, cur_len, offset1;
+        int cur_ch, len, cur_len, offset1, ret, insert;
         char buf[10];
 
         cur_ch = eb_nextc(&s->b, s->offset, &offset1);
         cur_len = offset1 - s->offset;
         len = unicode_to_charset(buf, key, s->b.charset);
-        if (s->insert || cur_ch == '\n') {
-            /* insert one char */
+        insert = (s->insert || cur_ch == '\n');
+        
+        if (insert) {
+            const InputMethod *m;
+            int match_len, offset, i;
+            
+            /* use compose system only if insert mode */
+            if (s->compose_len == 0) 
+                s->compose_start_offset = s->offset;
+
+            /* insert char */
             eb_insert(&s->b, s->offset, buf, len);
-        } else if (cur_len == len) {
-            eb_write(&s->b, s->offset, buf, len);
+            s->offset += len;
+
+            s->compose_buf[s->compose_len++] = key;
+            m = &input_methods[s->input_method];
+
+            for(;;) {
+                ret = m->input_match(&match_len, m->data, s->compose_buf, 
+                                     s->compose_len);
+                if (ret == INPUTMETHOD_NOMATCH) {
+                    /* no match : reset compose state */
+                    s->compose_len = 0;
+                    break;
+                } else if (ret == INPUTMETHOD_MORECHARS) {
+                    /* more chars expected: do nothing and insert current key */
+                    break;
+                } else {
+                    /* match : delete matched chars */
+                    key = ret;
+                    offset = s->compose_start_offset;
+                    for(i=0;i<match_len;i++)
+                        eb_nextc(&s->b, offset, &offset);
+                    eb_delete(&s->b, s->compose_start_offset, 
+                              offset - s->compose_start_offset);
+                    s->compose_len -= match_len;
+                    memmove(s->compose_buf, s->compose_buf + match_len,
+                            s->compose_len * sizeof(int));
+                    /* then insert match */
+                    len = unicode_to_charset(buf, key, s->b.charset);
+                    eb_insert(&s->b, s->compose_start_offset, buf, len);
+                    s->offset += len - (offset - s->compose_start_offset);
+                    s->compose_start_offset += len;
+                    /* if some compose chars are left, we iterate */
+                    if (s->compose_len == 0)
+                        break;
+                }
+            }
         } else {
-            eb_delete(&s->b, s->offset, cur_len);
-            eb_insert(&s->b, s->offset, buf, len);
+            if (cur_len == len) {
+                eb_write(&s->b, s->offset, buf, len);
+            } else {
+                eb_delete(&s->b, s->offset, cur_len);
+                eb_insert(&s->b, s->offset, buf, len);
+            }
+            s->offset += len;
         }
-        s->offset += len;
     }
 }
 
@@ -927,13 +523,10 @@ void do_kill_region(EditState *s, int kill)
         p2 = tmp;
     }
     len = p2 - p1;
-    if (s->yank_buffer)
-        free(s->yank_buffer);
-    s->yank_buffer = malloc(len);
-    if (s->yank_buffer) {
-        eb_read(&s->b, p1, s->yank_buffer, len);
-        s->yank_buffer_size = len;
-    }
+    if (++yank_current == NB_YANK_BUFFERS)
+        yank_current = 0;
+    eb_flush(&yank_buffers[yank_current]);
+    eb_insert_buffer(&yank_buffers[yank_current], 0, &s->b, p1, len);
     if (kill) {
         eb_delete(&s->b, p1, len);
         s->offset = p1;
@@ -942,25 +535,37 @@ void do_kill_region(EditState *s, int kill)
 
 void do_yank(EditState *s, int dummy)
 {
-    if (s->yank_buffer) {
-        eb_insert(&s->b, s->offset, s->yank_buffer, s->yank_buffer_size);
-        s->offset += s->yank_buffer_size;
+    int size;
+    size = yank_buffers[yank_current].total_size;
+    if (size > 0) {
+        eb_insert_buffer(&s->b, s->offset, &yank_buffers[yank_current], 0, size);
+        s->offset += size;
     }
 }
-
-void do_cycle_mode(EditState *s, int dummy)
+void do_yank_pop(EditState *s, int dummy)
 {
-    int mode;
+    /* XXX: should verify if last command was a yank */
+    do_undo(s, 0);
+    /* XXX: not strictly correct if the ring is not full */
+    if (--yank_current < 0)
+        yank_current = NB_YANK_BUFFERS - 1;
+    do_yank(s, 0);
+}
 
-    mode = s->mode_num;
-    if (++mode == MODE_LINE)
-        mode = 0;
+
+void do_set_mode(EditState *s, int mode)
+{
+    if (mode == MODE_CYCLE) {
+        mode = s->mode_num;
+        if (++mode == MODE_LINE)
+            mode = 0;
+    }
     s->mode_num = mode;
     switch(mode) {
     case MODE_TEXT:
         break;
     case MODE_ASCII:
-        s->disp_width = 80;
+        s->disp_width = screen.width - 10;
         s->hex_mode = 0;
         break;
     case MODE_HEX:
@@ -969,6 +574,38 @@ void do_cycle_mode(EditState *s, int dummy)
         s->hex_nibble = 0;
         break;
     }
+}
+
+void do_set_input_method(EditState *s, int input_method)
+{
+    char buf[128];
+    const InputMethod *m;
+
+    if (input_method == -1) {
+        if (edit_line(buf, sizeof(buf), NULL, "Input method: ") <= 0) 
+            return;
+        m = input_methods;
+        for(;;) {
+            if (m->name == NULL) {
+                put_status(s, "'%s' not found", buf);
+                return;
+            }
+            if (!strcmp(buf, m->name))
+                break;
+            m++;
+        }
+        input_method = m - input_methods;
+    }
+    s->input_method = input_method;
+    s->selected_input_method = input_method;
+}
+
+void do_switch_input_method(EditState *s, int dummy)
+{
+    if (s->input_method == 0)
+         s->input_method = s->selected_input_method;
+    else
+        s->input_method = 0;
 }
 
 void do_tab(EditState *s, int dummy)
@@ -1089,6 +726,7 @@ int save_buffer(EditBuffer *b, char *filename)
         size -= len;
     }
     close(fd);
+    log_reset(b);
     b->modified = 0;
     return 0;
 }
@@ -1111,17 +749,17 @@ KeyDef key_table[] = {
     CMD( KEY_ESC1('D'), do_right, -1 )
     CMD( KEY_ESC1('c'), do_word_right, 1 )
     CMD( KEY_ESC1('d'), do_word_right, -1 )
-    CMD( KEY_ESC1('5'), do_page_down, -1 )
-    CMD( KEY_ESC1('6'), do_page_down, 1 )
+    CMD( KEY_ESC1(5), do_page_down, -1 )
+    CMD( KEY_ESC1(6), do_page_down, 1 )
     CMD( KEY_CTRL('a'), do_bol, 0 )
-    CMD( KEY_ESC1('7'), do_bol, 0 )
+    CMD( KEY_ESC1(7), do_bol, 0 )
     CMD( KEY_ESC1('H'), do_bol, 0 )
     CMD( KEY_CTRL('e'), do_eol, 0 )
-    CMD( KEY_ESC1('8'), do_eol, 0 )
+    CMD( KEY_ESC1(8), do_eol, 0 )
     CMD( KEY_ESC1('F'), do_eol, 0 )
-    CMD( KEY_ESC1('2'), do_insert, 0 )
+    CMD( KEY_ESC1(2), do_insert, 0 )
     CMD( KEY_CTRL('d'), do_delete_char, 0 )
-    CMD( KEY_ESC1('3'), do_delete_char, 0 )
+    CMD( KEY_ESC1(3), do_delete_char, 0 )
     CMD( 127, do_backspace, 0 )
     CMD( KEY_CTRL('k'), do_kill_region, 2 )
     CMD( 0, do_set_mark, 0 )
@@ -1129,21 +767,28 @@ KeyDef key_table[] = {
     CMD( KEY_META('w'), do_kill_region, 0 )
     CMD( KEY_META('<'), do_bof, 0 )
     CMD( KEY_META('>'), do_eof, 0 )
-    CMD( KEY_META('m'), do_cycle_mode, 0 )
+    CMD( KEY_META('m'), do_set_mode, MODE_CYCLE )
     CMD( KEY_CTRL('y'), do_yank, 0 )
+    CMD( KEY_META('y'), do_yank_pop, 0 )
     CMD( KEY_CTRL('i'), do_tab, 0 )
     CMD( KEY_CTRL('q'), do_quote, 0 )
-    CMD( KEY_CTRLX(CTRL('s')), do_save, 0 )
-    CMD( KEY_CTRLX(CTRL('w')), do_save, 1 )
-    CMD( KEY_CTRLX(CTRL('c')), do_quit, 0 )
-    CMD( KEY_CTRLX(CTRL('f')), do_load, 0 )
-    CMD( KEY_CTRLX('f'), do_cycle_charset, 0 )
-    CMD( KEY_CTRLX('b'), do_toggle_bidir, 0 )
+    CMD( KEY_CTRLX(KEY_CTRL('s')), do_save, 0 )
+    CMD( KEY_CTRLX(KEY_CTRL('w')), do_save, 1 )
+    CMD( KEY_CTRLX(KEY_CTRL('c')), do_quit, 0 )
+    CMD( KEY_CTRLX(KEY_CTRL('f')), do_load, 0 )
     CMD( KEY_CTRLX('i'), do_insert_file, 0 )
     CMD( KEY_CTRL('g'), do_break, 0 )
     CMD( KEY_CTRL('s'), do_search, 1 )
     CMD( KEY_CTRL('r'), do_search, -1 )
+    CMD( KEY_CTRL('_'), do_undo, 0 )
+    CMD( KEY_CTRLX('u'), do_undo, 0 )
     CMD( '\r', do_return, 0 )
+    /* international */
+    CMD( KEY_CTRLXRET('f'), do_cycle_charset, 0 )
+    CMD( KEY_CTRLXRET('b'), do_toggle_bidir, 0 )
+    CMD( KEY_CTRLXRET(KEY_CTRL('\\')), do_set_input_method, -1 )
+    CMD( KEY_CTRL('\\'), do_switch_input_method, 0 )
+
     CMD( 0xffff, NULL, 0 )
 };
 
@@ -1162,7 +807,7 @@ void display_status(EditState *s, int xc, int yc, int rtl)
         q = buf;
         q += sprintf(q, "--:%s  %-20s  (%s", 
                      s->b.modified ? "**" : "--",
-                     s->name,
+                     s->b.name,
                      mode_table[s->mode_num].name);
         if (!s->insert)
             q+=sprintf(q, " Ovwrt");
@@ -1173,6 +818,9 @@ void display_status(EditState *s, int xc, int yc, int rtl)
                          line_num + 1, col_num + 1, charset_str[s->b.charset]);
             if (s->bidir) {
                 q += sprintf(q, "--%s", rtl ? "RTL" : "LTR");
+            }
+            if (s->input_method) {
+                q += sprintf(q, "--%s", input_methods[s->input_method].name);
             }
         } else {
             q += sprintf(q, "0x%x", 
@@ -1186,7 +834,6 @@ void display_status(EditState *s, int xc, int yc, int rtl)
 	printf("\e[m");
     }
     printf("\e[%d;%dH", s->ytop + yc + 1, xc + 1);
-    fflush(stdout);
 }
 
 #define LINE_MAX_SIZE 256
@@ -1448,8 +1095,14 @@ void display_text(EditState *s)
                 *q++ = '@' + c;
                 x += 2;
             } else {
+                int len;
+                len = unicode_width(c);
+                x += len;
                 *q++ = c;
-                x += unicode_width(c);
+                while (len > 1) {
+                    *q++ = FILL_CHAR;
+                    len--;
+                }
             }
             if ((x - xstart) >= (s->width - 1)) {
                 c = eb_nextc(&s->b, offset, &offset1);
@@ -1504,8 +1157,8 @@ void display_hex(EditState *s)
             if (len > s->disp_width)
                 len = s->disp_width;
             eb_read(&s->b, offset, buf, len);
+            q += sprintf(q, "%08x ", offset);
             if (s->mode_num == MODE_HEX) {
-                q += sprintf(q, "%08x ", offset);
                 for(j=0;j<s->disp_width;j++) {
                     if (s->hex_mode && 
                         (offset + j) == s->offset) {
@@ -1538,115 +1191,6 @@ void display_hex(EditState *s)
     display_status(s, xc, yc, 0);
 }
 
-
-int edit(EditState *s)
-{
-    KeyDef *d;
-    int key;
-
-    for(;;) {
-        mode_table[s->mode_num].display(s);
-        key = get_key();
-        if (s->mode_num != MODE_LINE) {
-            put_status(s, "");
-        }
-        d = key_table;
-        while (d->key != 0xffff && d->key != key)
-            d++;
-        /* special case for hex */
-        if (d->key != 0xffff) {
-            s->hex_nibble = 0;
-            d->action(s, d->val);
-            if (s->abort)
-                return s->abort;
-        } else {
-            if (key >= ' ' && key < 0xe000)
-                do_char(s, key);
-        }
-    }
-}
-
-EditState global_state;
-Screen screen;
-
-/************************************************************/
-/* TTY handling */
-
-struct termios oldtty;
-
-void term_init(void)
-{
-    struct termios tty;
-    int y, x;
-
-    tcgetattr (0, &tty);
-    oldtty = tty;
-
-    tty.c_iflag &= ~(IGNBRK|BRKINT|PARMRK|ISTRIP
-                          |INLCR|IGNCR|ICRNL|IXON);
-    tty.c_oflag |= OPOST;
-    tty.c_lflag &= ~(ECHO|ECHONL|ICANON|IEXTEN|ISIG);
-    tty.c_cflag &= ~(CSIZE|PARENB);
-    tty.c_cflag |= CS8;
-    
-    tcsetattr (0, TCSANOW, &tty);
-
-    /* test UTF8 support by looking at the cursor position (idea from
-       Ricardas Cepas <rch@pub.osf.lt>) */
-    printf ("\030\032" "\r\xEF\x81\x81" "\033[6n\033D");
-    scanf ("\033[%u;%u", &y, &x);/* get cursor position */
-    printf("\033[1F" "\033[%uX", (x-1)); /* go back; erase 1 or 3 char */
-    if (x == 2)
-        screen.charset = CHARSET_UTF8;
-}
-
-void term_exit(void)
-{
-    tcsetattr (0, TCSANOW, &oldtty);
-}
-
-void tty_resize(int sig)
-{
-    Screen *s = &screen;
-    struct winsize ws;
-
-    s->width = 80;
-    s->height = 24;
-    if (ioctl(0, TIOCGWINSZ, &ws) == 0) {
-        s->width = ws.ws_col;
-        s->height = ws.ws_row;
-    }
-    if (s->screen)
-        free(s->screen);
-    s->screen = malloc(s->width * s->height * sizeof(unsigned int));
-    memset(s->screen, 0, s->width * s->height * sizeof(unsigned int));
-    global_state.width = s->width;
-    global_state.height = s->height - 2;
-}
-
-void print_at(EditState *e, int y, const unsigned int *str)
-{
-    unsigned int *ptr;
-    const unsigned int *p;
-    int wrap, charset;
-    char buf[10];
-    Screen *s = e->screen;
-
-    y += e->ytop;
-    wrap = s->width * sizeof(unsigned int);
-    ptr = s->screen + y * s->width;
-    charset = s->charset;
-    if (memcmp(ptr, str, wrap) != 0) {
-        printf("\e[%d;%dH\e[K", y + 1, 1);
-        p = str;
-        while (*p != 0) {
-            unicode_to_charset(buf, *p++, charset);
-            printf("%s", buf);
-        }
-        memcpy(ptr, str, wrap);
-    }
-}
-
 /* Print in latin 1 charset */
 void print_at_byte(EditState *s, int y, const char *str)
 {
@@ -1662,6 +1206,70 @@ void print_at_byte(EditState *s, int y, const char *str)
     print_at(s, y, ubuf);
 }
 
+int edit(EditState *s)
+{
+    KeyDef *d;
+    int key;
+
+    for(;;) {
+        mode_table[s->mode_num].display(s);
+        term_flush();
+        key = get_key();
+        if (s->mode_num != MODE_LINE) {
+            put_status(s, "");
+        }
+        d = key_table;
+        while (d->key != 0xffff && d->key != key)
+            d++;
+        /* if not undo, reset undo pointer */
+        if (d->action != do_undo)
+            s->b.log_current = 0;
+        if (d->key != 0xffff) {
+            /* special case for hex mode */
+            s->hex_nibble = 0; 
+            /* special case for character composing */
+            if (d->action != do_backspace)
+                s->compose_len = 0;
+            d->action(s, d->val);
+            if (s->abort)
+                return s->abort;
+        } else {
+            if (!KEY_SPECIAL(key))
+                do_char(s, key);
+        }
+    }
+}
+
+EditState global_state;
+Screen screen;
+
+void print_at(EditState *s, int y, const unsigned int *str)
+{
+    unsigned int ubuf[MAX_SCREEN_WIDTH];
+    int x, w, i;
+    unsigned int cc, padcc;
+
+    if (s) {
+        y = s->ytop + (short)y;
+        x = 0;
+        w = s->width;
+    } else {
+        w = screen.width;
+        x = 0;
+    }
+
+    for(i=0;i<w;i++) {
+        cc = str[i];
+        if (cc == 0)
+            break;
+        ubuf[i] = cc;
+    }
+    padcc = ' ';
+    for(;i<w;i++)
+        ubuf[i] = padcc;
+    term_print_at(x, y, ubuf, w);
+}
+
 void put_status(EditState *s, const char *fmt, ...)
 {
     char buf[256];
@@ -1669,54 +1277,8 @@ void put_status(EditState *s, const char *fmt, ...)
 
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
-    print_at_byte(s, screen.height - 1, buf);
+    print_at_byte(NULL, screen.height - 1, buf);
     va_end(ap);
-}
-
-/* get_key returns an unicode key. Special codes are used for function
-   keys */
-int get_unicode_key(void)
-{
-    unsigned char buf[10];
-    int len, i;
-
- again:
-    if (read(0, buf, 1) != 1)
-        goto again;
-    len = charset_length(buf[0], screen.charset);
-    for(i=1;i<len;i++) {
-        if (read(0, buf + i, 1) != 1)
-            goto again;
-    }
-    return charset_to_unicode(buf, screen.charset);
-}
-
-int get_key(void)
-{
-    int ch, ch1;
-
-    for(;;) {
-        ch = get_unicode_key();
-        if (ch == '\e') {
-            ch = get_unicode_key();
-            if (ch == '[' || ch == 'O') {
-                ch = get_unicode_key();
-                if (isdigit(ch)) {
-                    ch1 = get_unicode_key();
-                    return KEY_ESC1(ch);
-                } else {
-                    return KEY_ESC1(ch);
-                }
-            } else {
-                return KEY_META(ch);
-            }
-        } else if (ch == CTRL('x')) {
-            ch = get_unicode_key();
-            return KEY_CTRLX(ch);
-        } else {
-            return ch;
-        }
-    }
 }
 
 void edit_init(EditState *s)
@@ -1773,28 +1335,55 @@ void set_filename(EditState *s, char *filename)
 {
     char *p;
 
-    strcpy(s->filename, filename);
-    s->name = s->filename;
-    if ((p=strrchr(s->filename, '/')) != NULL)
-        s->name = p + 1;
+    strcpy(s->b.filename, filename);
+    s->b.name = s->b.filename;
+    if ((p=strrchr(s->b.filename, '/')) != NULL)
+        s->b.name = p + 1;
+}
+
+int detect_binary(const unsigned char *buf, int size)
+{
+    int i, c;
+
+    for (i = 0; i < size; i++) {
+        c = buf[i];
+	if (c < 32 && (c != '\r' && c != '\n' && c != '\t' && c != '\e'))
+	    return 1;
+    }
+    return 0;
 }
 
 void do_load(EditState *s, int init)
 {
-    char buf[256];
+    char buf[1024];
+    int len;
 
     if (!init) {
-        if (edit_line(buf, sizeof(buf), s->filename, "Find file: ") < 0)
+        if (edit_line(buf, sizeof(buf), s->b.filename, "Find file: ") < 0)
             return;
-        set_filename(s, buf);
+    } else {
+        /* XXX: invalid cast, should use global variable */
+        strcpy(buf, (const char *)init);
     }
     eb_flush(&s->b);
+    set_filename(s, buf);
     s->offset = 0;
+    s->b.save_log = 1;
 
-    if (mmap_buffer(&s->b, s->filename) < 0) {
+    if (mmap_buffer(&s->b, s->b.filename) < 0) {
         put_status(s, "(New file)");
     } else {
         put_status(s, "");
+    }
+
+    /* autodetect mode/charset */
+    len = eb_read(&s->b, 0, buf, sizeof(buf));
+
+    if (detect_binary(buf, len)) {
+        do_set_mode(s, MODE_HEX);
+        s->b.charset = CHARSET_LATIN1;
+    } else {
+        s->b.charset = detect_charset(buf, len);
     }
 }
 
@@ -1803,13 +1392,13 @@ void do_save(EditState *s, int save_as)
     char buf[256];
 
     if (save_as) {
-        if (edit_line(buf, sizeof(buf), s->filename, "Write file: ") < 0)
+        if (edit_line(buf, sizeof(buf), s->b.filename, "Write file: ") < 0)
             return;
         set_filename(s, buf);
     }
     
-    save_buffer(&s->b, s->filename);
-    put_status(s, "Wrote %s", s->filename);
+    save_buffer(&s->b, s->b.filename);
+    put_status(s, "Wrote %s", s->b.filename);
     s->b.modified = 0;
 }
 
@@ -1821,10 +1410,7 @@ void do_quit(EditState *s, int dummy)
               (buf[0] == 'y' || buf[0] == 'Y')))
             return;
     }
-    /* go to the last line */
-    printf("\e[%d;%dH\e[K", screen.height, 1);
-    fflush(stdout);
-    exit(1);
+    s->abort = 2;
 }
 
 int eb_search(EditBuffer *b, int offset, int dir, u8 *buf, int size)
@@ -1946,7 +1532,7 @@ void do_search(EditState *s, int dir)
         /* display text */
         mode_table[s->mode_num].display(s);
 
-        fflush(stdout);
+        term_flush();
 
         ch = get_key();
         switch(ch) {
@@ -1998,8 +1584,8 @@ int main(int argc, char **argv)
 {
     EditState *s = &global_state;
 
-    if (argc != 2) {
-        printf("QEmacs version 0.1, Copyright (c) 2000 Fabrice Bellard\n"
+    if (argc <= 1) {
+        printf("QEmacs version 0.2, Copyright (c) 2000 Fabrice Bellard\n"
                "usage: qe filename\n");
         exit(1);
     }
@@ -2010,15 +1596,11 @@ int main(int argc, char **argv)
     s->show_status = 1;
 
     term_init();
-    atexit(term_exit);
-    signal(SIGWINCH, tty_resize);
-    tty_resize(0);
 
-    if (argc > 1)
-        set_filename(s, argv[1]);
-    do_load(s, 1);
+    do_load(s, (int)argv[1]);
 
     edit(s);
 
+    term_close();
     return 0;
 }
