@@ -2,19 +2,19 @@
  * Buffer handling for QEmacs
  * Copyright (c) 2000 Fabrice Bellard.
  *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
  *
- * This program is distributed in the hope that it will be useful,
+ * This library is distributed in the hope that it will be useful,
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
  *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software
- * Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 #include <stdlib.h>
 #include <stdio.h>
@@ -22,17 +22,15 @@
 #include <string.h>
 #include <unistd.h>
 #include <termios.h>
-#include <unistd.h>
 #include <fcntl.h>
 #include <ctype.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
-#include <assert.h>
+#include <sys/stat.h>
 
 #include "qe.h"
 
-static void eb_removelog(LogBuffer *lb);
 static void eb_addlog(EditBuffer *b, enum LogOperation op, 
                       int offset, int size);
 
@@ -78,7 +76,7 @@ static void update_page(Page *p)
         p->data = buf;
         p->flags &= ~PG_READ_ONLY;
     }
-    p->flags &= ~PG_VALID_POS;
+    p->flags &= ~(PG_VALID_POS | PG_VALID_CHAR | PG_VALID_COLORS);
 }
 
 /* Read or write in the buffer. We must have 0 <= offset < b->total_size */
@@ -246,9 +244,9 @@ void eb_insert_buffer(EditBuffer *dest, int dest_offset,
     Page *p, *p_start, *q;
     int size_start, len, n, page_index;
 
-    /* mark handling */
-    if (dest->mark >= dest_offset)
-        dest->mark += size;
+    if (size == 0)
+        return;
+
     eb_addlog(dest, LOGOP_INSERT, dest_offset, size);
 
     /* insert the data from the first page if it is not completely
@@ -339,9 +337,6 @@ void eb_insert_buffer(EditBuffer *dest, int dest_offset,
    have : 0 <= offset <= b->total_size */
 void eb_insert(EditBuffer *b, int offset, u8 *buf, int size)
 {
-    /* mark handling */
-    if (b->mark >= offset)
-        b->mark += size;
     eb_addlog(b, LOGOP_INSERT, offset, size);
 
     eb_insert_lowlevel(b, offset, buf, size);
@@ -359,12 +354,6 @@ void eb_delete(EditBuffer *b, int offset, int size)
     if (offset >= b->total_size)
         return;
 
-    /* mark handling */
-    if (b->mark >= offset) {
-        b->mark -= size;
-        if (b->mark < offset)
-            b->mark = offset;
-    }
     b->total_size -= size;
     eb_addlog(b, LOGOP_DELETE, offset, size);
 
@@ -415,137 +404,305 @@ void eb_delete(EditBuffer *b, int offset, int size)
 /* flush the log */
 void log_reset(EditBuffer *b)
 {
-    int i;
-
-    if (b->log_table) { 
-        for(i=0;i<NB_LOGS_MAX;i++) {
-            eb_removelog(b->log_table + i);
-        }
-        free(b->log_table);
+    if (b->log_buffer) {
+        eb_free(b->log_buffer);
+        b->log_buffer = NULL;
+        b->log_new_index = 0;
+        b->log_current = 0;
+        b->nb_logs = 0;
     }
     b->modified = 0;
 }
 
-void eb_flush(EditBuffer *b)
+EditBuffer *eb_new(const char *name)
 {
+    QEmacsState *qs = &qe_state;
+    EditBuffer *b;
+
+    b = malloc(sizeof(EditBuffer));
+    if (!b)
+        return NULL;
+    memset(b, 0, sizeof(EditBuffer));
+    strcpy(b->name, name);
+    b->save_log = 1;
+
+    /* add buffer in global buffer list */
+    b->next = qs->first_buffer;
+    qs->first_buffer = b;
+
+    /* add mark move callback */
+    eb_add_callback(b, eb_offset_callback, &b->mark);
+    return b;
+}
+
+void eb_free(EditBuffer *b)
+{
+    QEmacsState *qs = &qe_state;
+    EditBuffer **pb;
+    EditBufferCallbackList *l, *l1;
+
+    /* call user defined close */
+    if (b->close)
+        b->close(b);
+
+    /* free each callback */
+    for(l = b->first_callback; l != NULL;) {
+        l1 = l->next;
+        free(l);
+        l = l1;
+    }
+    b->first_callback = NULL;
+
     b->save_log = 0;
     eb_delete(b, 0, b->total_size);
     log_reset(b);
-    if (b->file_handle > 0)
-        close(b->file_handle);
 
-    memset(b, 0, sizeof(EditBuffer));
+    /* suppress mmap file handle */
+    if (b->file_handle > 0) {
+        close(b->file_handle);
+    }
+
+    /* suppress from buffer list */
+    pb = &qs->first_buffer;
+    while (*pb != NULL) {
+        if (*pb == b)
+            break;
+        pb = &(*pb)->next;
+    }
+    *pb = (*pb)->next;
+
+    free(b);
 }
+
+EditBuffer *eb_find(const char *name)
+{
+    QEmacsState *qs = &qe_state;
+    EditBuffer *b;
+
+    b = qs->first_buffer;
+    while (b != NULL) {
+        if (!strcmp(b->name, name))
+            return b;
+        b = b->next;
+    }
+    return NULL;
+}
+
+EditBuffer *eb_find_file(const char *filename)
+{
+    QEmacsState *qs = &qe_state;
+    EditBuffer *b;
+
+    b = qs->first_buffer;
+    while (b != NULL) {
+        /* XXX: should also use stat to ensure this is same file */
+        if (!strcmp(b->filename, filename))
+            return b;
+        b = b->next;
+    }
+    return NULL;
+}
+
+/************************************************************/
+/* callbacks */
+
+int eb_add_callback(EditBuffer *b, EditBufferCallback cb,
+                    void *opaque)
+{
+    EditBufferCallbackList *l;
+
+    l = malloc(sizeof(EditBufferCallbackList));
+    if (!l)
+        return -1;
+    l->callback = cb;
+    l->opaque = opaque;
+    l->next = b->first_callback;
+    b->first_callback = l;
+    return 0;
+}
+
+void eb_free_callback(EditBuffer *b, EditBufferCallback cb,
+                      void *opaque)
+{
+    EditBufferCallbackList **pl, *l;
+    
+    for(pl = &b->first_callback; (*pl) != NULL; pl = &(*pl)->next) {
+        l = *pl;
+        if (l->callback == cb && l->opaque == opaque) {
+            *pl = l->next;
+            free(l);
+            break;
+       }
+    }
+}
+
+/* standard callback to move offsets */
+void eb_offset_callback(EditBuffer *b,
+                        void *opaque,
+                        enum LogOperation op,
+                        int offset,
+                        int size)
+{
+    int *offset_ptr = opaque;
+
+    switch(op) {
+    case LOGOP_INSERT:
+        if (*offset_ptr > offset)
+            *offset_ptr += size;
+        break;
+    case LOGOP_DELETE:
+        if (*offset_ptr > offset) {
+            *offset_ptr -= size;
+            if (*offset_ptr < offset)
+                *offset_ptr = offset;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+
 
 /************************************************************/
 /* undo buffer */
 
-static void eb_removelog(LogBuffer *lb)
-{
-    if (lb->op == LOGOP_DELETE || lb->op == LOGOP_WRITE) {
-        eb_flush(&lb->eb);
-    }
-    lb->op = LOGOP_FREE;
-}
-
-
 static void eb_addlog(EditBuffer *b, enum LogOperation op, 
                       int offset, int size)
 {
-    int saved, was_modified;
-    LogBuffer *lb;
+    int was_modified, len, size_trailer;
+    LogBuffer lb;
+    EditBufferCallbackList *l;
+
+    /* call each callback */
+    for(l = b->first_callback; l != NULL; l = l->next) {
+        l->callback(b, l->opaque, op, offset, size);
+    }
 
     was_modified = b->modified;
     b->modified = 1;
     if (!b->save_log)
         return;
-    if (!b->log_table) {
-        b->log_table = malloc(NB_LOGS_MAX * sizeof(LogBuffer));
-        if (!b->log_table)
+    if (!b->log_buffer) {
+        char buf[256];
+        snprintf(buf, sizeof(buf), "*log <%s>*", b->name);
+        b->log_buffer = eb_new(buf);
+        if (!b->log_buffer)
             return;
-        memset(b->log_table, 0, NB_LOGS_MAX * sizeof(LogBuffer));
+        b->log_buffer->save_log = 0; /* do not save log to avoid recurse */
     }
-    lb = b->log_table + b->log_new_index;
+    /* XXX: better test to limit size */
     if (b->nb_logs >= (NB_LOGS_MAX-1)) {
         /* no free space, delete least recent entry */
-        eb_removelog(lb);
-        if (++b->log_first_index == NB_LOGS_MAX)
-            b->log_first_index = 0;
+        eb_read(b->log_buffer, 0, (unsigned char *)&lb, sizeof(LogBuffer));
+        len = lb.size;
+        if (lb.op == LOGOP_INSERT)
+            len = 0;
+        len += sizeof(LogBuffer) + sizeof(int);
+        eb_delete(b->log_buffer, 0, len);
+        b->log_new_index -= len;
+        if (b->log_current > 1)
+            b->log_current -= len;
         b->nb_logs--;
     }
-    if (++b->log_new_index == NB_LOGS_MAX)
-        b->log_new_index = 0;
-    b->nb_logs++;
 
-    lb->op = op;
-    lb->offset = offset;
-    lb->size = size;
-    lb->was_modified = was_modified;
+    /* header */
+    lb.op = op;
+    lb.offset = offset;
+    lb.size = size;
+    lb.was_modified = was_modified;
+    eb_write(b->log_buffer, b->log_new_index, 
+             (unsigned char *) &lb, sizeof(LogBuffer));
+    b->log_new_index += sizeof(LogBuffer);
 
+    /* data */
     switch(op) {
     case LOGOP_DELETE:
     case LOGOP_WRITE:
-        saved = b->save_log;
-        b->save_log = 0;
-        eb_insert_buffer(&lb->eb, 0, b, offset, size);
-        b->save_log = saved;
+        eb_insert_buffer(b->log_buffer, b->log_new_index, b, offset, size);
+        b->log_new_index += size;
+        size_trailer = size;
         break;
     default:
+        size_trailer = 0;
         break;
     }
+    /* trailer */
+    eb_write(b->log_buffer, b->log_new_index, 
+             (unsigned char *)&size_trailer, sizeof(int));
+    b->log_new_index += sizeof(int);
+
+    b->nb_logs++;
 }
 
-void do_undo(EditState *s, int dummy)
+void do_undo(EditState *s)
 {
-    EditBuffer *b = &s->b;
-    int log_index, saved;
-    LogBuffer *lb;
+    EditBuffer *b = s->b;
+    int log_index, saved, size_trailer;
+    LogBuffer lb;
 
-    if (!b->log_table)
+    if (!b->log_buffer)
         return;
+
+    if (s->qe_state->last_cmd_func != do_undo)
+        b->log_current = 0;
+
     if (b->log_current == 0) {
         log_index = b->log_new_index;
     } else {
         log_index = b->log_current - 1;
     }
-    if (log_index == b->log_first_index) {
+    if (log_index == 0) {
         put_status(s, "No futher undo information");
         return;
     } else {
         put_status(s, "Undo!");
     }
-    if (--log_index < 0)
-        log_index += NB_LOGS_MAX;
+    /* go backward */
+    log_index -= sizeof(int);
+    eb_read(b->log_buffer, log_index, (unsigned char *)&size_trailer, sizeof(int));
+    log_index -= size_trailer + sizeof(LogBuffer);
+    
     /* log_current is 1 + index to have zero as default value */
     b->log_current = log_index + 1;
-    lb = b->log_table + log_index;
+
     /* play the log entry */
-    switch(lb->op) {
+    eb_read(b->log_buffer, log_index, (unsigned char *)&lb, sizeof(LogBuffer));
+    log_index += sizeof(LogBuffer);
+
+    switch(lb.op) {
     case LOGOP_WRITE:
         /* we must disable the log because we want to record a single
            write (we should have the single operation: eb_write_buffer) */
         saved = b->save_log;
         b->save_log = 0;
-        eb_delete(b, lb->offset, lb->size);
-        eb_insert_buffer(b, lb->offset, &lb->eb, 0, lb->size);
+        eb_delete(b, lb.offset, lb.size);
+        eb_insert_buffer(b, lb.offset, b->log_buffer, log_index, lb.size);
         b->save_log = saved;
-        eb_addlog(b, LOGOP_WRITE, lb->offset, lb->size);
-        s->offset = lb->offset + lb->size;
+        eb_addlog(b, LOGOP_WRITE, lb.offset, lb.size);
+        s->offset = lb.offset + lb.size;
         break;
     case LOGOP_DELETE:
-        eb_insert_buffer(b, lb->offset, &lb->eb, 0, lb->size);
-        s->offset = lb->offset + lb->size;
+        /* we must also disable the log there because the log buffer
+           would be modified BEFORE we insert it by the implicit
+           eb_addlog */
+        saved = b->save_log;
+        b->save_log = 0;
+        eb_insert_buffer(b, lb.offset, b->log_buffer, log_index, lb.size);
+        b->save_log = saved;
+        eb_addlog(b, LOGOP_INSERT, lb.offset, lb.size);
+        s->offset = lb.offset + lb.size;
         break;
     case LOGOP_INSERT:
-        eb_delete(b, lb->offset, lb->size);
-        s->offset = lb->offset;
+        eb_delete(b, lb.offset, lb.size);
+        s->offset = lb.offset;
         break;
     default:
-        break;
+        abort();
     }
-    b->modified = lb->was_modified;
+    
+    b->modified = lb.was_modified;
 }
-
 
 /************************************************************/
 /* line related functions */
@@ -637,6 +794,8 @@ static void get_pos(u8 *buf, int size, int *line_ptr, int *col_ptr, int charset)
     col = 0;
     while (lp < p1) {
         len = charset_length(*lp, charset);
+        if (len == 0)
+            len = 1;
         lp += len;
         col++;
     }
@@ -671,7 +830,8 @@ int eb_goto_pos(EditBuffer *b, int line1, int col1)
             /* seek to the correct line */
             while (line < line1) {
                 col = 0;
-                q = memchr(q, '\n', q_end - q) + 1;
+                q = memchr(q, '\n', q_end - q);
+                q++;
                 line++;
             }
             /* test if we want to go after the end of the line */
@@ -726,3 +886,264 @@ int eb_get_pos(EditBuffer *b, int *line_ptr, int *col_ptr, int offset)
     return line;
 }
 
+/************************************************************/
+/* char offset computation */
+
+static int get_chars(u8 *buf, int size, int charset)
+{
+    int nb_chars, c;
+    u8 *buf_end, *buf_ptr;
+
+    if (charset != CHARSET_UTF8)
+        return size;
+
+    nb_chars = 0;
+    buf_ptr = buf;
+    buf_end = buf + size;
+    while (buf_ptr < buf_end) {
+        c = *buf_ptr++;
+        if (c < 0x80 || c >= 0xc0)
+            nb_chars++;
+    }
+    return nb_chars;
+}
+
+static int goto_char(u8 *buf, int pos, int charset)
+{
+    int nb_chars, c;
+    u8 *buf_ptr;
+
+    if (charset != CHARSET_UTF8)
+        return pos;
+
+    nb_chars = 0;
+    buf_ptr = buf;
+    for(;;) {
+        c = *buf_ptr;
+        if (c < 0x80 || c >= 0xc0) {
+            if (nb_chars >= pos)
+                break;
+            nb_chars++;
+        }
+        buf_ptr++;
+    }
+    return buf_ptr - buf;
+}
+
+/* gives the byte offset of a given character, taking the charset into
+   account */
+int eb_goto_char(EditBuffer *b, int pos)
+{
+    int offset;
+    Page *p, *p_end;
+
+    if (b->charset != CHARSET_UTF8) {
+        offset = pos;
+        if (offset > b->total_size)
+            offset = b->total_size;
+    } else {
+        offset = 0;
+        p = b->page_table;
+        p_end = b->page_table + b->nb_pages;
+        while (p < p_end) {
+            if (!(p->flags & PG_VALID_CHAR)) {
+                p->flags |= PG_VALID_CHAR;
+                p->nb_chars = get_chars(p->data, p->size, b->charset);
+            }
+            if (pos < p->nb_chars) {
+                offset += goto_char(p->data, pos, b->charset);
+                break;
+            } else {
+                pos -= p->nb_chars;
+                offset += p->size;
+                p++;
+            }
+        }
+    }
+    return offset;
+}
+
+/* get the char offset corresponding to a given byte offset, taking
+   the charset into account */
+int eb_get_char_offset(EditBuffer *b, int offset)
+{
+    int pos;
+    Page *p, *p_end;
+
+    if (b->charset != CHARSET_UTF8) {
+        pos = offset;
+        if (pos > b->total_size)
+            pos = b->total_size;
+    } else {
+        p = b->page_table;
+        p_end = p + b->nb_pages;
+        pos = 0;
+        for(;;) {
+            if (p >= p_end)
+                goto the_end;
+            if (offset < p->size)
+                break;
+            if (!(p->flags & PG_VALID_CHAR)) {
+                p->nb_chars = get_chars(p->data, p->size, b->charset);
+                p->flags |= PG_VALID_CHAR;
+            }
+            pos += p->nb_chars;
+            offset -= p->size;
+            p++;
+        }
+        pos += get_chars(p->data, offset, b->charset);
+    the_end: ;
+    }
+    return pos;
+}
+
+/************************************************************/
+/* buffer I/O */
+
+#define IOBUF_SIZE 32768
+
+int load_buffer(EditBuffer *b, const char *filename, int offset)
+{
+    int fd, len;
+    unsigned char buf[IOBUF_SIZE];
+
+    fd = open(filename, O_RDONLY);
+    if (fd < 0)
+        return -1;
+
+    for(;;) {
+        len = read(fd, buf, IOBUF_SIZE);
+        if (len < 0) {
+            close(fd);
+            return -1;
+        }
+        if (len == 0)
+            break;
+        eb_insert(b, offset, buf, len);
+        offset += len;
+    }
+    close(fd);
+    return 0;
+}
+
+int mmap_buffer(EditBuffer *b, const char *filename)
+{
+    int fd, len, file_size, n, size;
+    u8 *file_ptr, *ptr;
+    Page *p;
+
+    fd = open(filename, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    file_size = lseek(fd, 0, SEEK_END);
+    file_ptr = mmap(NULL, file_size, PROT_READ, MAP_SHARED, fd, 0);
+    if (file_ptr == MAP_FAILED) {
+        close(fd);
+        return -1;
+    }
+    n = (file_size + MAX_PAGE_SIZE - 1) / MAX_PAGE_SIZE;
+    p = malloc(n * sizeof(Page));
+    if (!p) {
+        close(fd);
+        return -1;
+    }
+    b->page_table = p;
+    b->total_size = file_size;
+    b->nb_pages = n;
+    size = file_size;
+    ptr = file_ptr;
+    while (size > 0) {
+        len = size;
+        if (len > MAX_PAGE_SIZE)
+            len = MAX_PAGE_SIZE;
+        p->data = ptr;
+        p->size = len;
+        p->flags = PG_READ_ONLY;
+        ptr += len;
+        size -= len;
+        p++;
+    }
+    b->file_handle = fd;
+    return 0;
+}
+
+int save_buffer(EditBuffer *b, const char *filename)
+{
+    int fd, len, size;
+    unsigned char buf[IOBUF_SIZE];
+    char buf1[MAX_FILENAME_SIZE];
+
+    /* backup old file */
+    strcpy(buf1, filename);
+    strcat(buf1, "~");
+    rename(filename, buf1);
+    
+    fd = open(filename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return -1;
+
+    size = b->total_size;
+    while (size > 0) {
+        len = size;
+        if (len > IOBUF_SIZE)
+            len = IOBUF_SIZE;
+        eb_read(b, b->total_size - size, buf, len);
+        len = write(fd, buf, len);
+        if (len < 0) {
+            close(fd);
+            return -1;
+        }
+        size -= len;
+    }
+    close(fd);
+    log_reset(b);
+    b->modified = 0;
+    return 0;
+}
+
+/* Associate a buffer with a file and rename it to match the
+   filename. Find a unique buffer name */
+void set_filename(EditBuffer *b, const char *filename)
+{
+    const char *p;
+    int pos, n;
+    char name[1024];
+
+    pstrcpy(b->filename, sizeof(b->filename), filename);
+    if ((p=strrchr(filename, '/')) != NULL)
+        p++;
+    else
+        p = filename;
+    pstrcpy(name, sizeof(name) - 20, p);
+    pos = strlen(name);
+    n = 2;
+    while (eb_find(name) != NULL) {
+        sprintf(name + pos, "<%d>", n);
+        n++;
+    }
+    pstrcpy(b->name, sizeof(b->name), name);
+}
+
+void eb_printf(EditBuffer *b, const char *fmt, ...)
+{
+    va_list ap;
+    char buf[1024];
+    int len;
+
+    va_start(ap, fmt);
+    len = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    eb_insert(b, b->total_size, buf, len);
+}
+
+int eb_get_str(EditBuffer *b, char *buf, int buf_size)
+{
+    int len;
+
+    len = b->total_size;
+    if (len > buf_size - 1)
+        len = buf_size - 1;
+    eb_read(b, 0, buf, len);
+    buf[len] = '\0';
+    return len;
+}

@@ -1,20 +1,20 @@
 /*
  * TTY handling for QEmacs
- * Copyright (c) 2000 Fabrice Bellard.
+ * Copyright (c) 2000,2001 Fabrice Bellard.
  *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
  *
- * This program is distributed in the hope that it will be useful,
+ * This library is distributed in the hope that it will be useful,
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
  *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software
- * Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 #include <stdlib.h>
 #include <stdio.h>
@@ -27,23 +27,68 @@
 #include <ctype.h>
 #include <signal.h>
 #include <sys/ioctl.h>
-#include <sys/mman.h>
+#include <sys/time.h>
 #include <assert.h>
 
 #include "qe.h"
 
+typedef struct TTYChar {
+    unsigned short ch;
+    unsigned char bgcolor;
+    unsigned char fgcolor;
+} TTYChar;
+
+enum InputState {
+    IS_NORM,
+    IS_ESC,
+    IS_CSI,
+    IS_ESC2,
+};
+
+typedef struct TTYState {
+    TTYChar *old_screen;
+    TTYChar *screen;
+    unsigned char *line_updated;
+    struct termios oldtty;
+    int cursor_x, cursor_y;
+    /* input handling */
+    enum InputState input_state;
+    int input_param;
+    int utf8_state;
+    int utf8_index;
+    unsigned char buf[10];
+} TTYState;
+
 static void tty_resize(int sig);
 static void term_exit(void);
 
-static struct termios oldtty;
+static struct TTYState tty_state;
+static QEditScreen *tty_screen;
+static int do_refresh = 0;
 
-void term_init(void)
+static int term_probe(void)
 {
+    return 1;
+}
+
+extern QEDisplay tty_dpy;
+
+static int term_init(QEditScreen *s, int w, int h)
+{
+    TTYState *ts;
     struct termios tty;
+    struct sigaction sig;
     int y, x;
 
+    memcpy(&s->dpy, &tty_dpy, sizeof(QEDisplay));
+
+    tty_screen = s;
+    ts = &tty_state;
+    s->private = ts;
+    s->media = CSS_MEDIA_TTY;
+
     tcgetattr (0, &tty);
-    oldtty = tty;
+    ts->oldtty = tty;
 
     tty.c_iflag &= ~(IGNBRK|BRKINT|PARMRK|ISTRIP
                           |INLCR|IGNCR|ICRNL|IXON);
@@ -51,6 +96,8 @@ void term_init(void)
     tty.c_lflag &= ~(ECHO|ECHONL|ICANON|IEXTEN|ISIG);
     tty.c_cflag &= ~(CSIZE|PARENB);
     tty.c_cflag |= CS8;
+    tty.c_cc[VMIN] = 1;
+    tty.c_cc[VTIME] = 0;
     
     tcsetattr (0, TCSANOW, &tty);
 
@@ -59,30 +106,44 @@ void term_init(void)
     printf ("\030\032" "\r\xEF\x81\x81" "\033[6n\033D");
     scanf ("\033[%u;%u", &y, &x);/* get cursor position */
     printf("\033[1F" "\033[%uX", (x-1)); /* go back; erase 1 or 3 char */
-    if (x == 2)
-        screen.charset = CHARSET_UTF8;
-
+    if (x == 2) {
+        s->charset = CHARSET_UTF8;
+    }
+    
     atexit(term_exit);
-    signal(SIGWINCH, tty_resize);
+
+    sig.sa_handler = tty_resize;
+    sigemptyset(&sig.sa_mask);
+    sig.sa_flags = 0;
+    sigaction(SIGWINCH, &sig, NULL);
+    fcntl(0, F_SETFL, O_NONBLOCK);
+
     tty_resize(0);
+    return 0;
 }
 
-void term_close(void)
+static void term_close(QEditScreen *s)
 {
+    fcntl(0, F_SETFL, 0);
     /* go to the last line */
-    printf("\e[%d;%dH\e[K", screen.height, 1);
+    printf("\033[%d;%dH\033[m\033[K", s->height, 1);
     fflush(stdout);
 }
 
 static void term_exit(void)
 {
-    tcsetattr (0, TCSANOW, &oldtty);
+    QEditScreen *s = tty_screen;
+    TTYState *ts = s->private;
+
+    tcsetattr (0, TCSANOW, &ts->oldtty);
 }
 
 static void tty_resize(int sig)
 {
-    Screen *s = &screen;
+    QEditScreen *s = tty_screen;
+    TTYState *ts = s->private;
     struct winsize ws;
+    int size;
 
     s->width = 80;
     s->height = 24;
@@ -90,108 +151,339 @@ static void tty_resize(int sig)
         s->width = ws.ws_col;
         s->height = ws.ws_row;
     }
-    if (s->shadow)
-        free(s->shadow);
-    s->shadow = malloc(s->width * s->height * sizeof(unsigned int));
-    memset(s->shadow, 0, s->width * s->height * sizeof(unsigned int));
-    global_state.width = s->width;
-    global_state.height = s->height - 2;
+    
+    size = s->width * s->height * sizeof(TTYChar);
+    ts->old_screen = realloc(ts->old_screen, size);
+    ts->screen = realloc(ts->screen, size);
+    ts->line_updated = realloc(ts->line_updated, s->height);
+    
+    memset(ts->old_screen, 0, size);
+    memset(ts->screen, ' ', size);
+    memset(ts->line_updated, 1, s->height);
+
+    s->clip_x1 = 0;
+    s->clip_y1 = 0;
+    s->clip_x2 = s->width;
+    s->clip_y2 = s->height;
+    do_refresh = 1;
 }
 
-/* str is a unicode string. Its higher bits may contain
-   attributes. The special fill character 'FILL_CHAR' is used when we
-   deal with double width chars. */
-void term_print_at(int x, int y, const unsigned int *str, int len)
+static void term_cursor_at(QEditScreen *s, int x1, int y1, int w, int h)
 {
-    unsigned int *ptr;
-    int charset, cc;
-    char buf[10];
-    Screen *sc = &screen;
-                       
-    ptr = sc->shadow + y * sc->width + x;
-    if (memcmp(ptr, str, len * sizeof(int)) != 0) {
-        memcpy(ptr, str, len * sizeof(int));
-	printf("\e[%d;%dH", y + 1, x + 1);
-        charset = sc->charset;
-        for (; len > 0; len--) {
-	    cc = *str++;
-            if (cc == FILL_CHAR)
-                continue;
-            /* do not display escape codes */
-            if (cc < 32 || (cc >= 128 && cc < 128 + 32)) {
-                buf[0] = '.';
-                buf[1] = '\0';
-            } else {
-                unicode_to_charset(buf, cc, charset);
-            }
-            printf("%s", buf);
+    TTYState *ts = s->private;
+    ts->cursor_x = x1;
+    ts->cursor_y = y1;
+}
+
+static int term_get_key(QEditScreen *s, QEPollData *pd, QEEvent *ev)
+{
+    TTYState *ts = s->private;
+    int ch;
+
+    if (!ev) {
+        fd_set rfds;
+        struct timeval tv;
+
+        /* poll only */
+        tv.tv_sec = 0;
+        tv.tv_usec = 0;
+        FD_ZERO(&rfds);
+        FD_SET(0, &rfds);
+        return select(1, &rfds, NULL, NULL, &tv) > 0;
+    }
+
+    for(;;) {
+        if (read(0, ts->buf + ts->utf8_index, 1) != 1) {
+            poll_add_fd(pd, 0, QE_POLLIN);
+            return 0;
         }
+
+        /* charset handling */
+        if (ts->utf8_state == 0) {
+            ch = charset_to_unicode(ts->buf, s->charset);
+        } else {
+            ts->utf8_state = charset_length(ts->buf[0], s->charset) - 1;
+            ts->utf8_index = 0;
+            continue;
+        }
+        
+        switch(ts->input_state) {
+        case IS_NORM:
+            if (ch == '\033')
+                ts->input_state = IS_ESC;
+            else
+                goto the_end;
+            break;
+        case IS_ESC:
+            if (ch == '[') {
+                ts->input_state = IS_CSI;
+                ts->input_param = 0;
+            } else if (ch == 'O') {
+                ts->input_state = IS_ESC2;
+            } else {
+                ch = KEY_META(ch);
+                ts->input_state = IS_NORM;
+                goto the_end;
+            }
+            break;
+        case IS_CSI:
+            if (!isdigit(ch)) {
+                ts->input_state = IS_NORM;
+                switch(ch) {
+                case '~':
+                    ch = KEY_ESC1(ts->input_param);
+                    goto the_end;
+                case 'H':
+                    ch = KEY_HOME;
+                    goto the_end;
+                case 'F':
+                    ch = KEY_END;
+                    goto the_end;
+                default:
+                    /* xterm CTRL-arrows */
+                    if (ts->input_param == 5 && ch >= 'A' && ch <= 'D')
+                        ch += 'a' - 'A';
+                    ch = KEY_ESC1(ch);
+                    goto the_end;
+                }
+            } else {
+                ts->input_param = ts->input_param * 10 + ch - '0';
+            }
+            break;
+        case IS_ESC2:
+            /* xterm fn */
+            ts->input_state = IS_NORM;
+            if (ch >= 'P' && ch <= 'S') {
+                ch = KEY_F1 + ch - 'P';
+                goto the_end;
+            }
+            break;
+        }
+    }
+ the_end:
+    ev->key = ch;
+    return 1;
+}
+
+static inline int color_dist(unsigned int c1, unsigned c2)
+{
+
+    return (abs( (c1 & 0xff) - (c2 & 0xff)) +
+            2 * abs( ((c1 >> 8) & 0xff) - ((c2 >> 8) & 0xff)) +
+            abs( ((c1 >> 16) & 0xff) - ((c2 >> 16) & 0xff)));
+}
+
+#define NB_COLORS 8
+
+unsigned int tty_colors[NB_COLORS] = {
+    QERGB(0x00, 0x00, 0x00),
+    QERGB(0xff, 0x00, 0x00),
+    QERGB(0x00, 0xff, 0x00),
+    QERGB(0xff, 0xff, 0x00),
+    QERGB(0x00, 0x00, 0xff),
+    QERGB(0xff, 0x00, 0xff),
+    QERGB(0x00, 0xff, 0xff),
+    QERGB(0xff, 0xff, 0xff),
+};
+
+static int get_tty_color(QEColor color)
+{
+    int i, cmin, dmin, d;
+    
+    dmin = MAXINT;
+    cmin = 0;
+    for(i=0;i<NB_COLORS;i++) {
+        d = color_dist(color, tty_colors[i]);
+        if (d < dmin) {
+            cmin = i;
+            dmin = d;
+        }
+    }
+    return cmin;
+}
+
+static void term_fill_rectangle(QEditScreen *s,
+                                int x1, int y1, int w, int h, QEColor color)
+{
+    TTYState *ts = s->private;
+    int x2 = x1 + w;
+    int y2 = y1 + h;
+    int x, y;
+    TTYChar *ptr;
+    int wrap = s->width - w;
+    int bgcolor;
+
+    bgcolor = get_tty_color(color);
+    ptr = ts->screen + y1 * s->width + x1;
+    for(y=y1;y<y2;y++) {
+        ts->line_updated[y] = 1;
+        for(x=x1;x<x2;x++) {
+            ptr->bgcolor = bgcolor;
+            ptr->ch = ' ';
+            ptr->fgcolor = 7;
+            ptr++;
+        }
+        ptr += wrap;
     }
 }
 
-void term_flush(void)
+/* XXX: could alloc font in wrapper */
+static QEFont *term_open_font(QEditScreen *s,
+                              int style, int size)
 {
+    QEFont *font;
+    font = malloc(sizeof(QEFont));
+    if (!font)
+        return NULL;
+    font->ascent = 0;
+    font->descent = 1;
+    font->private = NULL;
+    return font;
+}
+
+static void term_close_font(QEditScreen *s, QEFont *font)
+{
+    free(font);
+}
+
+/*
+ * Modified implementation of wcwidth() from Markus Kuhn. We do not
+ * handle non spacing and enclosing combining characters and control
+ * chars.  
+ */
+
+static int term_glyph_width(QEditScreen *s, QEFont *font, unsigned int ucs)
+{
+  /* fast test for majority of non-wide scripts */
+  if (ucs < 0x900)
+    return 1;
+
+  return 1 +
+    ((ucs >= 0x1100 && ucs <= 0x115f) || /* Hangul Jamo */
+     (ucs >= 0x2e80 && ucs <= 0xa4cf && (ucs & ~0x0011) != 0x300a &&
+      ucs != 0x303f) ||                  /* CJK ... Yi */
+     (ucs >= 0xac00 && ucs <= 0xd7a3) || /* Hangul Syllables */
+     (ucs >= 0xf900 && ucs <= 0xfaff) || /* CJK Compatibility Ideographs */
+     (ucs >= 0xfe30 && ucs <= 0xfe6f) || /* CJK Compatibility Forms */
+     (ucs >= 0xff00 && ucs <= 0xff5f) || /* Fullwidth Forms */
+     (ucs >= 0xffe0 && ucs <= 0xffe6)
+     );
+}
+
+
+/* XXX: handle clipping */
+static void term_draw_text(QEditScreen *s, QEFont *font, 
+                           int x, int y, const unsigned int *str, int len,
+                           QEColor color)
+{
+    TTYState *ts = s->private;
+    TTYChar *ptr;
+    int fgcolor, w, n;
+    unsigned int cc;
+    
+    if (y < s->clip_y1 ||
+        y >= s->clip_y2 || x >= s->clip_x2)
+        return;
+    
+    fgcolor = get_tty_color(color);
+    ptr = ts->screen + y * s->width + x;
+
+    ts->line_updated[y] = 1;
+    for (; len > 0; len--) {
+        cc = *str++;
+        w = term_glyph_width(s, font, cc);
+        if (x >= s->clip_x1 || (x + w) <= s->clip_x2) {
+            ptr->fgcolor = fgcolor;
+            ptr->ch = cc;
+            ptr++;
+            n = w - 1;
+            while (n > 0) {
+                ptr->fgcolor = fgcolor;
+                ptr->ch = 0xffff;
+                ptr++;
+                n--;
+            }
+        }
+        x += w;
+    }
+}
+
+static void term_set_clip(QEditScreen *s,
+                          int x, int y, int w, int h)
+{
+}
+
+static void term_flush(QEditScreen *s)
+{
+    TTYState *ts = s->private;
+    TTYChar *ptr, *optr;
+    int x, y, bgcolor, fgcolor;
+    char buf[10];
+    unsigned int cc;
+
+    bgcolor = -1;
+    fgcolor = -1;
+            
+    for(y=0;y<s->height;y++) {
+        if (ts->line_updated[y]) {
+            ts->line_updated[y] = 0;
+            ptr = ts->screen + y * s->width;
+            optr = ts->old_screen + y * s->width;
+
+            if (memcmp(ptr, optr, sizeof(TTYChar) * s->width) != 0) {
+                /* XXX: currently, we update the whole line */
+                printf("\033[%d;%dH", y + 1, 1);
+                for(x=0;x<s->width;x++) {
+                    cc = ptr->ch;
+                    if (cc != 0xffff) {
+                        /* output attributes */
+                        if (((fgcolor != ptr->fgcolor && cc != ' ') ||
+                             (bgcolor != ptr->bgcolor))) {
+                            fgcolor = ptr->fgcolor;
+                            bgcolor = ptr->bgcolor;
+                            printf("\033[;%d;%dm", 
+                                   30 + fgcolor, 40 + bgcolor);
+                        }
+                        /* do not display escape codes or invalid codes */
+                        if (cc < 32 || (cc >= 128 && cc < 128 + 32)) {
+                            buf[0] = '.';
+                            buf[1] = '\0';
+                        } else {
+                            unicode_to_charset(buf, cc, s->charset);
+                        }
+                        printf("%s", buf);
+                    }
+                    /* update old screen data */
+                    *optr++ = *ptr++;
+                }
+            }
+        }
+    }
+
+    printf("\033[%d;%dH", ts->cursor_y + 1, ts->cursor_x + 1);
     fflush(stdout);
 }
 
-/* get_key returns an unicode key. Special codes are used for function
-   keys */
-int get_unicode_key(void)
-{
-    unsigned char buf[10];
-    int len, i;
 
- again:
-    if (read(0, buf, 1) != 1)
-        goto again;
-    len = charset_length(buf[0], screen.charset);
-    for(i=1;i<len;i++) {
-        if (read(0, buf + i, 1) != 1)
-            goto again;
-    }
-    return charset_to_unicode(buf, screen.charset);
+static QEDisplay tty_dpy = {
+    "vt100",
+    term_probe,
+    term_init,
+    term_close,
+    term_cursor_at,
+    term_flush,
+    term_get_key,
+    term_fill_rectangle,
+    term_open_font,
+    term_close_font,
+    term_glyph_width,
+    term_draw_text,
+    term_set_clip,
+};
+
+static int tty_init(void)
+{
+    return qe_register_display(&tty_dpy);
 }
 
-int get_key(void)
-{
-    int ch, n;
-
-    for(;;) {
-        ch = get_unicode_key();
-        if (ch == '\e') {
-            ch = get_unicode_key();
-            if (ch == '[' || ch == 'O') {
-                n = 0;
-                for(;;) {
-                    ch = get_unicode_key();
-                    if (!isdigit(ch)) {
-                        switch(ch) {
-                        case '~':
-                            return KEY_ESC1(n);
-                        default:
-                            /* xterm CTRL-arrows */
-                            if (n == 5 && ch >= 'A' && ch <= 'D')
-                                ch += 'a' - 'A';
-                            return KEY_ESC1(ch);
-                        }
-                    } else {
-                        n = n * 10 + ch - '0';
-                    }
-                }
-            } else {
-                return KEY_META(ch);
-            }
-        } else if (ch == CTRL('x')) {
-            ch = get_unicode_key();
-            if (ch == '\r') {
-                ch = get_unicode_key();
-                return KEY_CTRLXRET(ch);
-            } else {
-                return KEY_CTRLX(ch);
-            }
-        } else {
-            return ch;
-        }
-    }
-}
-
+qe_module_init(tty_init);

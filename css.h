@@ -1,0 +1,432 @@
+#ifndef CSS_H
+#define CSS_H
+
+struct CSSBox;
+
+typedef struct CSSBox CSSBox;
+
+/* display property */
+enum CSSDisplay {
+    CSS_DISPLAY_INLINE,
+    CSS_DISPLAY_BLOCK,
+    CSS_DISPLAY_TABLE,
+    CSS_DISPLAY_TABLE_ROW,
+    CSS_DISPLAY_TABLE_ROW_GROUP,
+    CSS_DISPLAY_TABLE_HEADER_GROUP,
+    CSS_DISPLAY_TABLE_FOOTER_GROUP,
+    CSS_DISPLAY_TABLE_COLUMN,
+    CSS_DISPLAY_TABLE_COLUMN_GROUP,
+    CSS_DISPLAY_TABLE_CELL,
+    CSS_DISPLAY_TABLE_CAPTION,
+    CSS_DISPLAY_NONE,
+};
+
+enum CSSProperties {
+    CSS_display,
+    CSS_color,
+    CSS_background_color,
+    CSS_white_space,
+#define CSS_WHITE_SPACE_NORMAL  0
+#define CSS_WHITE_SPACE_PRE     1
+#define CSS_WHITE_SPACE_NOWRAP  2
+#define CSS_WHITE_SPACE_PREWRAP 3 /* qemacs extension for editing */
+    CSS_direction,
+#define CSS_DIRECTION_LTR       0
+#define CSS_DIRECTION_RTL       1
+    CSS_float,
+#define CSS_FLOAT_NONE  0
+#define CSS_FLOAT_LEFT  1
+#define CSS_FLOAT_RIGHT 2
+    CSS_font_family,
+    CSS_font_style,
+#define CSS_FONT_STYLE_NORMAL 0
+#define CSS_FONT_STYLE_ITALIC 1
+    CSS_font_weight,
+#define CSS_FONT_WEIGHT_NORMAL 0
+#define CSS_FONT_WEIGHT_BOLD   1
+    CSS_font_size,
+    CSS_text_decoration,
+#define CSS_TEXT_DECORATION_NONE       0
+#define CSS_TEXT_DECORATION_UNDERLINE  1
+    CSS_text_align,
+#define CSS_TEXT_ALIGN_LEFT    0
+#define CSS_TEXT_ALIGN_RIGHT   1
+#define CSS_TEXT_ALIGN_CENTER  2
+    CSS_width,
+    CSS_height,
+    CSS_unicode_bidi,
+#define CSS_UNICODE_BIDI_NORMAL   0
+#define CSS_UNICODE_BIDI_EMBED    1
+#define CSS_UNICODE_BIDI_OVERRIDE 2
+    CSS_border_width,
+    CSS_border_left_width,
+    CSS_border_top_width,
+    CSS_border_right_width,
+    CSS_border_bottom_width,
+
+    CSS_border_color,
+    CSS_border_left_color,
+    CSS_border_top_color,
+    CSS_border_right_color,
+    CSS_border_bottom_color,
+
+    CSS_border_style,
+    CSS_border_left_style,
+    CSS_border_top_style,
+    CSS_border_right_style,
+    CSS_border_bottom_style,
+#define CSS_BORDER_STYLE_NONE    0
+#define CSS_BORDER_STYLE_HIDDEN  1
+#define CSS_BORDER_STYLE_DOTTED  2
+#define CSS_BORDER_STYLE_DASHED  3
+#define CSS_BORDER_STYLE_SOLID   4
+#define CSS_BORDER_STYLE_DOUBLE  5
+#define CSS_BORDER_STYLE_GROOVE  6
+#define CSS_BORDER_STYLE_RIDGE   7
+#define CSS_BORDER_STYLE_INSET   8
+#define CSS_BORDER_STYLE_OUTSET  9
+
+    CSS_border,
+    CSS_border_left,
+    CSS_border_top,
+    CSS_border_right,
+    CSS_border_bottom,
+    
+    CSS_padding,
+    CSS_padding_left,
+    CSS_padding_top,
+    CSS_padding_right,
+    CSS_padding_bottom,
+
+    CSS_margin,
+    CSS_margin_left,
+    CSS_margin_top,
+    CSS_margin_right,
+    CSS_margin_bottom,
+    CSS_clear,
+#define CSS_CLEAR_NONE  0
+#define CSS_CLEAR_LEFT  1
+#define CSS_CLEAR_RIGHT 2
+#define CSS_CLEAR_BOTH  3
+    CSS_overflow,
+#define CSS_OVERFLOW_VISIBLE 0
+#define CSS_OVERFLOW_HIDDEN  1
+    CSS_visibility,
+#define CSS_VISIBILITY_VISIBLE 0
+#define CSS_VISIBILITY_HIDDEN  1
+    CSS_table_layout,
+#define CSS_TABLE_LAYOUT_AUTO  0
+#define CSS_TABLE_LAYOUT_FIXED 1
+    CSS_vertical_align,
+#define CSS_VERTICAL_ALIGN_BASELINE     0
+#define CSS_VERTICAL_ALIGN_SUB          1
+#define CSS_VERTICAL_ALIGN_SUPER        2
+#define CSS_VERTICAL_ALIGN_TOP          3
+#define CSS_VERTICAL_ALIGN_TEXT_TOP     4
+#define CSS_VERTICAL_ALIGN_MIDDLE       5
+#define CSS_VERTICAL_ALIGN_BOTTOM       6
+#define CSS_VERTICAL_ALIGN_TEXT_BOTTOM  7
+    CSS_border_collapse,
+#define CSS_BORDER_COLLAPSE_COLLAPSE    0
+#define CSS_BORDER_COLLAPSE_SEPARATE    1
+    CSS_border_spacing,
+    CSS_border_spacing_horizontal,
+    CSS_border_spacing_vertical,
+    CSS_line_height,
+    CSS_position,
+#define CSS_POSITION_STATIC     0
+#define CSS_POSITION_RELATIVE   1
+#define CSS_POSITION_ABSOLUTE   2
+#define CSS_POSITION_FIXED      3
+    NB_PROPERTIES,
+};
+
+#define CSS_AUTO    0x80000000
+#define CSS_INHERIT 0x80000001
+
+typedef unsigned int CSSColor;
+
+typedef struct CSSPropertyDef {
+    const char *name;
+    unsigned short struct_offset; /* in CSSState */
+    unsigned char inherited;
+    unsigned char type;
+#define CSS_TYPE_AUTO          0x00000080
+#define CSS_TYPE_NOINHERIT     0x00000040
+/* the four next properties will be set according to the CSS rules for
+   margin, borders and padding */
+#define CSS_TYPE_FOUR          0x00000020 
+/* the same with two args */
+#define CSS_TYPE_TWO           0x00000010
+#define CSS_TYPE_MASK          0x0000000f
+#define CSS_TYPE_SPECIAL       0x00000000
+#define CSS_TYPE_LENGTH        0x00000001
+#define CSS_TYPE_COLOR         0x00000002
+#define CSS_TYPE_ENUM          0x00000003
+#define CSS_TYPE_BORDER_STYLE  0x00000004  
+#define CSS_TYPE_FONT_FAMILY   0x00000005
+#define CSS_TYPE_BORDER_ALL    0x00000006 /* border multiple types */
+} CSSPropertyDef;
+
+extern const CSSPropertyDef css_properties[NB_PROPERTIES];
+
+/* CSS parsing */
+
+/* length are normalized to this value, except pixel units */
+#define CSS_LENGTH_FRAC_BITS 8
+#define CSS_LENGTH_FRAC_BASE (1 << CSS_LENGTH_FRAC_BITS)
+
+/* number of pixels for one px */
+#define CSS_SCREEN_PX_SIZE   1
+/* resolution */
+#define CSS_SCREEN_DPI       72
+
+#define CSS_TTY_PX_SIZE      (1.0/8.0)
+#define CSS_TTY_DPI          9
+
+/* currently, we define ex as a scaling of the font size */
+#define CSS_EX_SCALE         ((int)(0.8 * CSS_LENGTH_FRAC_BASE))
+
+#define CSS_UNIT_NONE       0
+#define CSS_UNIT_PIXEL      1
+#define CSS_UNIT_PERCENT    2
+#define CSS_UNIT_EX         3
+#define CSS_UNIT_EM         4
+#define CSS_UNIT_IN         6
+
+/* the following units are never used except in parsing */
+#define CSS_UNIT_MM         5
+#define CSS_UNIT_CM         7
+#define CSS_UNIT_PT         8
+#define CSS_UNIT_PC         9
+
+typedef union CSSPropertyValue {
+    struct {
+        int val;
+        int unit;
+    } length;
+    char *str;
+} CSSPropertyValue;
+
+typedef struct CSSProperty {
+    unsigned char property;
+    CSSPropertyValue u;
+    struct CSSProperty *next; /* may change: use array ? */
+} CSSProperty;
+
+/* CSS identifier handling */
+typedef struct CSSIdent {
+    int count;
+    struct CSSIdent *hash_next;
+    char str[1];
+} CSSIdent;
+
+CSSIdent *css_find_ident(const char *str);
+CSSIdent *css_new_ident(const char *str);
+void css_free_ident(CSSIdent *p);
+
+static inline void css_use_ident(CSSIdent *p)
+{
+    p->count++;
+}
+
+static inline unsigned int css_hash_ident(CSSIdent *p, unsigned int hash_size)
+{
+    return (unsigned int)p % hash_size;
+}
+
+/* tag attribute handling */
+
+typedef struct CSSAttribute {
+    CSSIdent *attr;
+    struct CSSAttribute *next;
+    char value[1];
+} CSSAttribute;
+
+/* css box definition (most important data structure) */
+
+struct CSSBox {
+    CSSIdent *tag;         /* tag name of the box, may be NULL for anonymous box */
+    CSSAttribute *attrs;   /* attributes (may be NULL) */
+    CSSProperty *properties;  /* explicit properties */
+    struct CSSBox *next; /* next box at same level */
+    /* bounding box of the draw primitives of the box and all its
+       childs */
+    CSSRect bbox;
+    /* layout info */
+    int x, y; /* content position, relative to the content origin of the parent box */
+    int width, height; /* content width & height */
+    /* inline specific layout. Not useful in factXXX: use an union, or merge with padding_xx */
+    unsigned short baseline;
+    unsigned short padding_top;
+    unsigned short padding_bottom;
+    unsigned char embedding_level; /* from layout: bidir embedding level */
+    unsigned char content_type;
+    /* true if the content ends with eol. (used in
+       CSS_CONTENT_TYPE_BUFFER to display the cursor */
+    unsigned char content_eol;
+    /* true if there was a space in the previous box (useful in inline
+       formatting context) */
+    unsigned char last_space;
+#define CSS_CONTENT_TYPE_CHILDS  0
+#define CSS_CONTENT_TYPE_BUFFER  1
+#define CSS_CONTENT_TYPE_STRING  2
+#define CSS_CONTENT_TYPE_IMAGE   3
+    struct CSSBox *parent; /* currently only used by XML parser - can
+                              be suppresed if no other use */
+    union {
+        struct {
+            struct CSSBox *last;  /* used only when building the tree */
+            struct CSSBox *first; /* first box under this box, if any */
+        } child;
+        /* either pointers to memory or in a buffer */
+        struct {
+            unsigned long start;       /* start of text */
+            unsigned long end;         /* end of text */
+        } buffer;
+    } u;
+};
+
+typedef struct CSSState {
+    int display;
+    CSSColor color;
+    CSSColor bgcolor;
+    CSSColor border_colors[4];
+    CSSRect padding;
+    CSSRect border;
+    CSSRect margin;
+    int border_styles[4];
+    int white_space;
+    int direction;
+    int block_float;
+    int font_family;
+    int font_style;
+    int text_decoration;
+    int font_weight;
+    int font_size;
+    int text_align;
+    int width;
+    int height;
+    int unicode_bidi;
+    int clear;
+    int overflow;
+    int visibility; /* XXX: initial value should be inherit */
+    int table_layout;
+    int vertical_align;
+    int border_collapse;
+    int border_spacing_horizontal;
+    int border_spacing_vertical;
+    int line_height;
+    int position;
+} CSSState;
+
+/* style sheet handling */
+
+typedef struct CSSStyleSheetAttributeEntry {
+    struct CSSStyleSheetAttributeEntry *next;
+    CSSIdent *attr;        /* attribute */
+    unsigned char op;
+#define CSS_ATTR_OP_SET      0
+#define CSS_ATTR_OP_EQUAL    1
+#define CSS_ATTR_OP_IN_LIST  2
+#define CSS_ATTR_OP_IN_HLIST 3
+    char value[1];
+} CSSStyleSheetAttributeEntry;
+
+typedef struct CSSStyleSheetEntry {
+    CSSIdent *tag;    /* selection tag, '*' means all */
+    CSSIdent *tag_id;
+    int media;         /* CSS2 media mask */
+    CSSStyleSheetAttributeEntry *attrs; /* attribute list */
+    CSSProperty *props; /* associated properties */
+    struct CSSStyleSheetEntry *hash_next; /* hash table for next matching tag */
+    struct CSSStyleSheetEntry *next; /* next entry in style sheet */
+} CSSStyleSheetEntry;
+
+#define CSS_TAG_HASH_SIZE 521
+
+typedef struct CSSStyleSheet {
+    CSSStyleSheetEntry *first_entry, **plast_entry;
+    CSSStyleSheetEntry *tag_hash[CSS_TAG_HASH_SIZE];
+} CSSStyleSheet;
+
+CSSStyleSheet *css_new_style_sheet(void);
+void css_parse_style_sheet(CSSStyleSheet *s, const char *buffer);
+void css_free_style_sheet(CSSStyleSheet *s);
+void css_dump_style_sheet(CSSStyleSheet *s);
+void css_merge_style_sheet(CSSStyleSheet *s, CSSStyleSheet *a);
+
+/* CSS creating, layout and display */
+
+struct CSSContext;
+
+typedef int (CSSAbortFunc)(void *);
+
+typedef struct CSSContext {
+    CSSStyleSheet *style_sheet;
+    QEditScreen *screen;
+    EditBuffer *b;
+    /* private content */
+    int media;     /* initialized when creating CSSContext */
+    int px_size; /* px unit size, in displayed pixels (CSS_LENGTH_FRAC_BASE) */
+    int dots_per_inch; /* convert from inch to displayed pixels */
+    int bg_drawn; /* temporary for css_display */
+    CSSRect bg_rect; /* temporary for css_display */
+    CSSAbortFunc *abort_func;
+    void *abort_opaque;
+} CSSContext;
+
+void css_new_ctx(CSSContext *s, 
+                 CSSStyleSheet *style_sheet,
+                 QEditScreen *screen,
+                 EditBuffer *b);
+int css_layout(CSSContext *s, CSSBox *box, int width,
+               CSSAbortFunc *abort_func, void *abort_opaque);
+void css_display(CSSContext *s, CSSBox *box, 
+                 CSSRect *clip_box, int dx, int dy);
+int box_get_text(CSSContext *s,
+                 unsigned int *line_buf, int max_size, 
+                 int *offsets,
+                 CSSBox *box, CSSState *props);
+int css_get_cursor_pos(CSSContext *s, CSSBox *box, 
+                       CSSBox **box_ptr, CSSState *props, int *x0_ptr, int *y0_ptr,
+                       CSSRect *cursor_ptr, int *dir_ptr, 
+                       int offset, int x0, int y0);
+int css_get_offset_pos(CSSContext *s, CSSBox *box, CSSState *props, int xc, int dir);
+
+typedef int (*CSSIterateFunc)(void *opaque, CSSBox *box, CSSState *props,
+                             int x0, int y0);
+int css_box_iterate(CSSContext *s, CSSBox *box, int x_parent, int y_parent, void *opaque, 
+                    CSSIterateFunc iterate_func);
+
+
+/* box tree handling */
+CSSBox *css_new_box(CSSIdent *tag, CSSAttribute *attrs);
+CSSBox *css_add_box(CSSBox *parent_box, CSSBox *box);
+void css_delete_box(CSSBox *box);
+void css_set_text_buffer(CSSBox *box,
+                         int offset1, int offset2, int eol);
+void css_set_text_string(CSSBox *box, const char *string);
+void css_make_child_box(CSSBox *box);
+void css_set_child_box(CSSBox *parent_box, CSSBox *box);
+
+/* box tree display (debug) */
+void css_dump_box(CSSBox *box, int level);
+void css_dump(CSSBox *box);
+
+/* XML parser */
+struct XMLState;
+typedef struct XMLState XMLState;
+
+#define XML_HTML 0x0001
+
+XMLState *xml_begin(CSSStyleSheet *style_sheet, int flags, 
+                    CSSAbortFunc *abort_func, void *abort_opaque);
+int xml_parse(XMLState *s, char *buf);
+CSSBox *xml_end(XMLState *s);
+
+CSSBox *xml_parse_buffer(EditBuffer *b, int offset_start, int offset_end, 
+                         CSSStyleSheet *style_sheet, int flags,
+                         CSSAbortFunc *abort_func, void *abort_opaque);
+const char *find_entity_str(int code);
+#endif

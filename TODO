@@ -1,4 +1,35 @@
-- fix wrap/multiline bugs
-- colorize (will come naturally after wrapmultilines bug fixes)
-- add completion based on input method system
-- better bidir cursor logic ?
+General TODO:
+------------
+- add mouse support
+- add copy/past X11 buffer support
+- change fonts from config file 
+- improve speed of text renderer / improve truncate mode (merge some
+  good parts with CSS renderer ?)
+- shorter command types handling (suppress ESxxx and use one type per arg)
+- read only mode and 'qless' alias name.
+
+C TODO:
+------
+- add TAGS support:
+  * recursive search of QTAGS file.
+  * C decl parser
+  * man like mode 
+  * global QTAGS file indexed with global includes
+
+HTML TODO:
+---------
+
+- add more HTML -> CSS rules
+
+- XML text edit mode (minimum = colorize)
+
+- add XML error log (*error* buffer with auto flush at each parsing stage) 
+
+- polish end of line offset support.
+
+- store absolute pos and properties (via references to save space) in
+  each box (big speed improvement).
+
+- OPTIMIZE eb_nextc et al (also big speed improvement).
+
+- better float handling

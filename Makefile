@@ -1,38 +1,106 @@
 ########################################################
 # Configuration
-# 
-# Define CONFIG_ALL_KMAPS it to include all key maps
 #
-#CONFIG_ALL_KMAPS=y
+# Define CONFIG_X11 to add X11 support (tty is still supported)
+# Define CONFIG_XFT to add X11 antialiased/Truetype fonts support with Xft.
+CONFIG_X11=y
+#CONFIG_XFT=y
+#
+# Define CONFIG_ALL_MODES to include all edit modes
+#
+CONFIG_ALL_MODES=y
+#
+# Define CONFIG_UNICODE_JOIN to include unicode bidi/script handling
+#
+CONFIG_UNICODE_JOIN=y
+# 
+# Define CONFIG_ALL_KMAPS it to include generic key map handling
+#
+CONFIG_ALL_KMAPS=y
+#
+# Define it to include HTML/XML graphical display and editing
+#
+CONFIG_HTML=y
 
-CFLAGS=-Wall -O2 -g 
+CC=gcc
+PROFILE=
+CFLAGS=-Wall -O2 -g $(PROFILE)
 #CFLAGS+=-fomit-frame-pointer
 #CPU dependent flags
 CFLAGS+=-m386 -malign-functions=0
-LDFLAGS=
+LDFLAGS= $(PROFILE)
+STRIPOPTS=-s -R .comment -R .note 
+DEFINES=
+prefix=/usr/local
 
 ########################################################
 # do not modify after this
 
+QE_VERSION=0.3pre6
+
+DEFINES+=-DQE_VERSION=\"$(QE_VERSION)\"
+
 ifdef CONFIG_ALL_KMAPS
-DEFINES += -DCONFIG_ALL_KMAPS
+DEFINES+= -DCONFIG_ALL_KMAPS
+endif
+ifdef CONFIG_UNICODE_JOIN
+DEFINES+= -DCONFIG_UNICODE_JOIN
+endif
+ifdef CONFIG_ALL_MODES
+DEFINES+= -DCONFIG_ALL_MODES
 endif
 
-OBJS=qe.o charset.o buffer.o tty.o qfribidi.o 
-ifdef CONFIG_ALL_KMAPS
-OBJS+=kmaps.o
+OBJS=qe.o charset.o buffer.o \
+     input.o unicode_join.o display.o tty.o util.o hex.o 
+
+ifdef CONFIG_ALL_MODES
+OBJS+= unihex.o c_mode.o mpeg.o shell.o
 endif
 
-all: qe
+ifdef CONFIG_X11
+OBJS+= x11.o
+ifdef CONFIG_XFT
+DEFINES+= -DCONFIG_XFT
+LIBS+=-lXft
+endif
+LIBS+= -L/usr/X11R6/lib -lX11
+endif
+
+ifdef CONFIG_HTML
+OBJS+=css.o cssparse.o html.o default_style.o
+endif
+
+ifdef CONFIG_UNICODE_JOIN
+OBJS+= arabic.o indic.o qfribidi.o unihex.o
+endif
+
+ifdef CONFIG_FB
+# not terminated yet
+OBJS+= cfb.o
+endif
+
+# must be the last object
+OBJS+= qeend.o
+
+TARGETS=qe
+
+all: $(TARGETS)
 
 qe_g: $(OBJS)
-	gcc $(LDFLAGS) -o $@ $^
+	$(CC) $(LDFLAGS) -o $@ $^ $(LIBS)
 
 qe: qe_g
-	strip -s -R .comment -R .note -o $@ $<
+	cp $< $@
+	strip $(STRIPOPTS) $@
 	@ls -l $@
 
 qe.o: qe.c qe.h qfribidi.h
+
+html.o: html.c css.h qe.h
+
+css.o: css.c css.h qfribidi.h 
+
+cssparse.o: cssparse.c css.h
 
 charset.o: charset.c qe.h
 
@@ -43,22 +111,55 @@ tty.o: tty.c qe.h
 qfribidi.o: qfribidi.c qfribidi.h
 
 %.o : %.c
-	gcc $(DEFINES) $(CFLAGS) -o $@ -c $<
+	$(CC) $(DEFINES) $(CFLAGS) -o $@ -c $<
 
 clean:
-	rm -f *.o *~ qe qe_g qfribidi kmaptoqe
+	rm -f *.o *~ TAGS gmon.out core \
+           qe qe_g qfribidi kmaptoqe ligtoqe csstoqe
 
-install: qe
-	install qe /usr/local/bin
+install: qe qe.1
+	install -m 755 qe $(prefix)/bin
+	mkdir -p $(prefix)/share/qe
+	install kmaps ligatures $(prefix)/share/qe
+	install qe.1 $(prefix)/man/man1
+
+
+FILE=qemacs-$(QE_VERSION)
 
 tar:
-	( cd .. ; tar zcvf qemacs-0.2.tar.gz qemacs --exclude CVS )
+	rm -rf /tmp/$(FILE)
+	cp -r ../qemacs /tmp/$(FILE)
+	( cd /tmp ; tar zcvf ~/$(FILE).tar.gz $(FILE) --exclude CVS --exclude tmp --exclude .cvsignore --exclude tests )
+	rm -rf /tmp/$(FILE)
+
+TAGS: force
+	etags *.[ch]
+
+force:
 
 #
 # Test for bidir algorithm
 #
 qfribidi: qfribidi.c
-	gcc $(CFLAGS) -DTEST -o $@ $<
+	$(CC) $(CFLAGS) -DTEST -o $@ $<
+
+#
+# build default style sheet file
+#
+csstoqe: csstoqe.c
+	$(CC) $(CFLAGS) -o $@ $<
+
+default_style.c: default_style.css csstoqe
+	./csstoqe < $< > $@
+
+#
+# build ligature table
+#
+ligtoqe: ligtoqe.c
+	$(CC) $(CFLAGS) -o $@ $<
+
+ligatures: unifont.lig ligtoqe
+	./ligtoqe unifont.lig $@
 
 #
 # Only useful if you want to build your own maps from yudit maps
@@ -75,7 +176,7 @@ KMAPS_DIR=/usr/local/share/yudit/data
 KMAPS:=$(addprefix $(KMAPS_DIR)/, $(KMAPS))
 
 kmaptoqe: kmaptoqe.c
-	gcc $(CFLAGS) -o $@ $<
+	$(CC) $(CFLAGS) -o $@ $<
 
-kmaps.c: kmaptoqe Makefile
-	./kmaptoqe $(KMAPS) > kmaps.c
+kmaps: kmaptoqe $(KMAPS)
+	./kmaptoqe $@ $(KMAPS)

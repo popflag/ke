@@ -38,11 +38,20 @@ typedef enum {
     FRIBIDI_TYPE_EO,		/* Control units */
 } FriBidiCharType;
 
-int fribidi_log2vis(/* input */
-                    FriBidiChar * str,
-                    int len,
-                    FriBidiCharType * pbase_dir,
-                    /* output */
-                    FriBidiChar * visual_str,
-                    unsigned short *position_L_to_V_list,
-                    unsigned char *embedding_level_list);
+/*======================================================================
+// Typedef for the run-length list.
+//----------------------------------------------------------------------*/
+typedef struct _TypeLink {
+    FriBidiCharType type;
+    int pos;
+    int len;
+    int level;
+} TypeLink;
+
+FriBidiCharType fribidi_get_type(FriBidiChar ch);
+FriBidiChar fribidi_get_mirror_char(FriBidiChar ch);
+
+void fribidi_analyse_string(TypeLink * type_rl_list,
+                            FriBidiCharType * pbase_dir,
+                            int *pmax_level);
+

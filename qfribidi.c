@@ -157,7 +157,7 @@ FriBidiCharType fribidi_get_type(FriBidiChar ch)
 {
     int a, b, m, ch1;
     
-#if defined(TEST)
+#if defined(TEST) || 0
     /* for testing only */
     if (ch >= 'A' && ch <= 'Z')
         return FRIBIDI_TYPE_RTL;
@@ -183,13 +183,13 @@ FriBidiCharType fribidi_get_type(FriBidiChar ch)
     return property_val[m];
 }
 
-static FriBidiChar
+FriBidiChar
 fribidi_get_mirror_char(FriBidiChar ch)
 {
     int a, b, m, ch1, d, e;
     
     if (ch >= 0x8000)
-        return -1;
+        return ch;
 
     a = 0;
     b = (sizeof(mirror_table) / 2) - 1;
@@ -219,73 +219,7 @@ fribidi_get_mirror_char(FriBidiChar ch)
     else if (d == e)
         return ch - e;
     else
-        return -1;
-}
-
-/*======================================================================
-// Typedef for the run-length list.
-//----------------------------------------------------------------------*/
-typedef struct _TypeLink TypeLink;
-
-struct _TypeLink {
-    FriBidiCharType type;
-    int pos;
-    int len;
-    int level;
-};
-
-static void bidi_string_reverse(FriBidiChar * str, int len)
-{
-    int i;
-    for (i = 0; i < len / 2; i++) {
-	FriBidiChar tmp = str[i];
-	str[i] = str[len - 1 - i];
-	str[len - 1 - i] = tmp;
-    }
-}
-
-static void short_array_reverse(short *arr, int len)
-{
-    int i;
-    for (i = 0; i < len / 2; i++) {
-	int tmp = arr[i];
-	arr[i] = arr[len - 1 - i];
-	arr[len - 1 - i] = tmp;
-    }
-}
-
-static int run_length_encode_types(TypeLink *list_tab, FriBidiChar *str, int type_len)
-{
-    TypeLink *list;
-    FriBidiCharType type;
-    int i, pos;
-
-    /* Add the starting link */
-    list = list_tab;
-    list->type = FRIBIDI_TYPE_SOT;
-    list->len = 0;
-    list->pos = 0;
-    list++;
-
-    /* Sweep over the string_types */
-    i = 0;
-    while (i < type_len) {
-        pos = i;
-        type = fribidi_get_type(str[i++]);
-        while (i < type_len && type == fribidi_get_type(str[i]))
-            i++;
-        list->type = type;
-        list->pos = pos;
-        list->len = i - pos;
-        list++;
-    }
-    /* Add the ending link */
-    list->type = FRIBIDI_TYPE_EOT;
-    list->len = 0;
-    list->pos = type_len;
-    list++;
-
-    return list - list_tab;
+        return ch;
 }
 
 /* Some convenience macros */
@@ -318,6 +252,7 @@ static void compact_list(TypeLink * list_tab)
             q++;
         } else {
             q->type = FRIBIDI_TYPE_EOT;
+            q->pos = lp->pos;
             q++;
             break;
         }
@@ -369,8 +304,6 @@ static void compact_list(TypeLink * list_tab)
 
 #ifdef DEBUG
 
-
-
 /*======================================================================
 //  For debugging, define some macros for printing the types and the
 //  levels.
@@ -412,21 +345,15 @@ static void print_types_re(TypeLink * pp_tab, int level)
 //
 //  It is still lacking the support for <RLO> and <LRO>.
 //----------------------------------------------------------------------*/
-static void fribidi_analyse_string(	/* input */
-                                   FriBidiChar * str,
-                                   int len,
-                                   FriBidiCharType * pbase_dir,
-		       /* output */
-				      TypeLink * type_rl_list,
-				      int *pmax_level)
+void fribidi_analyse_string(TypeLink * type_rl_list,
+                            FriBidiCharType * pbase_dir,
+                            int *pmax_level)
 {
     int base_level, base_dir;
     int max_level;
     int last_strong;
     TypeLink *pp;
 
-    /* Run length encode the character types */
-    run_length_encode_types(type_rl_list, str, len);
 #ifdef DEBUG
     print_types_re(type_rl_list, 0);
 #endif
@@ -624,172 +551,4 @@ static void fribidi_analyse_string(	/* input */
     *pbase_dir = base_dir;
 }
 
-/*======================================================================
-//  Here starts the exposed front end functions.
-//----------------------------------------------------------------------*/
 
-/*======================================================================
-//  fribidi_log2vis() calls the function_analyse_string() and then
-//  does reordering and fills in the output strings.
-//----------------------------------------------------------------------*/
-int fribidi_log2vis(/* input */
-                    FriBidiChar * str,
-                    int len,
-                    FriBidiCharType * pbase_dir,
-                    /* output */
-                    FriBidiChar * visual_str,
-                    unsigned short *position_V_to_L_list,
-                    unsigned char *embedding_level_list)
-{
-    TypeLink type_rl_list[len+2], *pp = NULL;
-    int max_level;
-
-    /* If v2l is to be calculated we must have l2v as well. If it is not
-       given by the caller, we have to make a private instance of it. */
-    if (len > (2L << 16) - 1) {
-	return -1;
-    }
-    fribidi_analyse_string(str, len, pbase_dir,
-    /* output */
-			   type_rl_list,
-			   &max_level);
-
-#ifdef DEBUG
-    print_types_re(type_rl_list, 1);
-#endif
-
-    /* 7. Reordering resolved levels */
-    {
-	int level_idx;
-	int i;
-
-	/* Set up the ordering array to sorted order and copy the logical
-	   string to the visual */
-	if (position_V_to_L_list)
-	    for (i = 0; i < len; i++)
-		position_V_to_L_list[i] = i;
-
-	if (visual_str)
-	    for (i = 0; i < len; i++)
-		visual_str[i] = str[i];
-
-	/* Assign the embedding level array */
-	if (embedding_level_list) {
-	    for (pp = type_rl_list + 1; pp->type != FRIBIDI_TYPE_EOT; pp++) {
-		int i;
-		int pos = RL_POS(pp);
-		int len = RL_LEN(pp);
-		int level = RL_LEVEL(pp);
-		for (i = 0; i < len; i++)
-		    embedding_level_list[pos + i] = level;
-	    }
-        }
-	/* Reorder both the outstring and the order array */
-	if (visual_str || position_V_to_L_list) {
-
-	    if (visual_str)
-		/* Mirror all characters that are in odd levels and have mirrors */
-		for (pp = type_rl_list + 1; pp->type != FRIBIDI_TYPE_EOT; pp = pp++) {
-		    if (RL_LEVEL(pp) % 2 == 1) {
-			int i;
-			for (i = RL_POS(pp); i < RL_POS(pp) + RL_LEN(pp); i++) {
-			    FriBidiChar mirrored_ch;
-                            mirrored_ch = fribidi_get_mirror_char(visual_str[i]);
-                            if (mirrored_ch >= 0)
-				visual_str[i] = mirrored_ch;
-			}
-		    }
-		}
-	    /* Reorder */
-	    for (level_idx = max_level; level_idx > 0; level_idx--) {
-		for (pp = type_rl_list + 1; pp->type != FRIBIDI_TYPE_EOT; pp++) {
-		    if (RL_LEVEL(pp) >= level_idx) {
-			/* Find all stretches that are >= level_idx */
-			int len = RL_LEN(pp);
-			int pos = RL_POS(pp);
-			TypeLink *pp1 = pp + 1;
-			while (pp1->type != FRIBIDI_TYPE_EOT && RL_LEVEL(pp1) >= level_idx) {
-			    len += RL_LEN(pp1);
-			    pp1++;
-			}
-                        pp = pp1 - 1;
-			if (visual_str)
-			    bidi_string_reverse(visual_str + pos, len);
-			if (position_V_to_L_list)
-			    short_array_reverse(position_V_to_L_list + pos, len);
-		    }
-		}
-	    }
-	}
-    }
-    return 0;
-}
-
-#ifdef TEST
-
-const char *test_strings[] = {
-"car is THE CAR in arabic",
-"CAR IS the car IN ENGLISH",
-"he said \"IT IS 123, 456, OK\"",
-"he said \"IT IS (123, 456), OK\"",
-"he said \"IT IS 123,456, OK\"",
-"he said \"IT IS (123,456), OK\"",
-"HE SAID \"it is 123, 456, ok\"",
-"<H123>shalom</H123>",
-"<h123>SAALAM</h123>",
-"HE SAID \"it is a car!\" AND RAN",
-"HE SAID \"it is a car!x\" AND RAN",
-"-2 CELSIUS IS COLD",
-"SOLVE 1*5 1-5 1/5 1+5",
-"THE RANGE IS 2.5..5",
-"IOU $10",
-"CHANGE -10%",
-"-10% CHANGE",
-"car is THE [T] CAR in arabic",
-NULL,
-};
-
-#define MAX_SIZE 256
-#define SIZE 35
-
-int main(int argc, char **argv)
-{
-    const char **pp, *p;
-    char outstr1[MAX_SIZE];
-    FriBidiChar str[MAX_SIZE], outstr[MAX_SIZE], *q;
-    FriBidiCharType base;
-    unsigned char levels[MAX_SIZE];
-    unsigned short pos_V_to_L[MAX_SIZE];
-    int len, c, i;
-
-    pp = test_strings;
-    while (*pp) {
-        p = *pp;
-        printf("%*s => ", -SIZE, p);
-
-        q = str;
-        while (*p)
-            *q++ = *p++;
-
-        base = FRIBIDI_TYPE_N;
-        len = q - str;
-        fribidi_log2vis(str, len, &base, outstr, pos_V_to_L, levels);
-        for(i=0;i<len;i++) {
-            c = outstr[i];
-            outstr1[i] = c;
-        }
-        outstr1[len] = '\0';
-        printf("%*s\n", base == FRIBIDI_TYPE_RTL ? SIZE : -SIZE, outstr1);
-#if 0
-        for(i=0;i<len;i++) {
-            printf(" %d", pos_V_to_L[i]);
-        }
-        printf("\n");
-#endif
-        pp++;
-    }
-        
-    return 0;
-}
-
-#endif

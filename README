@@ -1,28 +1,43 @@
-
 QEmacs is a *very* small editor targetted at embedded systems or
 debugging. Although it is very small, it has some very interesting
 features that even big editors lack :
 
-- Full screen editor with an emacs compatible key subset (including
-  undo and incremental search) and emacs look and feel.
+- Full screen editor with an Emacs look and feel with all Emacs common
+  features: multi-buffer, multi-window, command mode, universal
+  argument, keyboard macros, config file with C like syntax,
+  minibuffer with completion and history.
 
 - Can edit files of hundreds of Megabytes without being slow by using
   a highly optimized internal representation and by mmaping the file.
 
-- Full UTF8 support, including double width chars such as ideograms,
-  provided you have an UTF8 vt100 emulator such as a recent xterm.
+- Full UTF8 support, including bidirectional editing respecting the
+  Unicode bidi algorithm. Arabic and Indic scripts handling (in
+  progress) in both text and graphical HTML modes.
 
-- Bidirectional editing respecting the Unicode Bidir algorithm.
+- Input methods for most languages, including Chinese (input methods
+  come from the Yudit editor).
 
-- Can optionnaly contain input methods for most languages, including
-  Chinese.
+- C mode: coloring with immediate update. Emacs like auto-indent.
+
+- WYSIWYG graphical HTML mode with cascaded style sheet handling (in
+  progress). You can edit an HTML/XML file and see the resulting page
+  immediately.
+
+- Shell mode: colorized VT100 emulation so that your shell work
+  exactly as you expect. Compile mode with next/prev error.
 
 - Hexadecimal editing mode with insertion and block commands. Unicode
-  hexa editing possible too.
+  hexa editing of UTF8 files also supported.
 
-- Works on any VT100 terminals without termcap.
+- Works on any VT100 terminals without termcap. UTF8 VT100 support
+  included with double width glyphs.
 
-- About 23KB big.
+- X11 support. Support multiple proportionnal fonts at the same time
+  (as XEmacs). X Input methods supported. Xft extension supported for
+  anti aliased font display.
+
+- Small! Full version: 115KB big. Basic version (without
+  bidir/unicode scripts/input/X11/C/Shell/HTML): 49KB.
 
 ----------------------------------------------------------
                      Key Bindings
@@ -30,23 +45,32 @@ features that even big editors lack :
 
 (M = meta, C = ctrl)
 
-Standard commands: 
+Buffer specific:
 
-M-m      : Toggle text/ascii/hexa modes
 C-x C-f  : Load file
 C-x C-s  : Save file
 C-x C-w  : Save as
-C-x C-c  : Quit
 C-x i    : Insert file
+C-x k    : Kill buffer
+C-x b    : Switch buffer
+
+Window specific:
+
+C-x 0    : Delete window
+C-x 1    : Delete other windows
+C-x 2    : Split window vertically
+C-x 3    : Split window horizontally
+C-x o    : Change window
 
 Editing text:
 
 C-a / Home   : Beginning of line
 C-e / End    : End of line
-M->          : Beginning of file
-M-<          : End of file
+M->          : Beginning of buffer
+M-<          : End of buffer
 C-s          : Incremental search forward
 C-r          : Incremental search backward
+M-%          : Query search and replace
 insert       : Toggle insert/overwrite
 C-d / delete : Delete char
 backspace    : Delete left char    
@@ -56,7 +80,7 @@ M-w          : Copy region
 C-y          : Yank (Paste)
 M-y          : Yank previous yank buffer
 C-k          : Kill line
-C-_          : Undo
+C-_ / C-x u  : Undo
 C-q          : Insert raw char
 left / right : Cursor left/right
 up / down    : Cursor up/down
@@ -64,6 +88,18 @@ prior        : Previous page
 next         : Next page
 C-left       : Word left
 C-right      : Word right
+
+Keyboard Macros:
+
+C-x (        : Start Define Macro
+C-x )        : End Define Macro
+C-x e        : Execute previously defined macro
+
+Misc commands: 
+
+C-x C-c  : Quit
+M-x      : Execute qemacs command
+C-u [n]  : universal argument (e.g. execute next command n times)
 
 Hex/Ascii edit specific:
 
@@ -89,9 +125,35 @@ C-x RET b    : Toggle bidirectionnal editing
 C-x RET C-\  : Select input method
 C-\          : Switch between selected input method and default one.
 
+Misc (temporary bindings):
+
+C-x RET l    : toggle line numbers display
+C-x RET t    : toggle line truncate
+C-x RET w    : toggle word wrap
+
 ----------------------------------------------------------
-                     UTF8 Howto
+Useful commands (after M-x):
+
+hex-mode    : go to hexa editing mode
+unihex-mode : unicode hexa editing 
+c-mode      : c mode
+html-mode   : graphical html editing
+goto-line/goto-char/goto-byte : goto given line/char/byte
+shell       : open a shell session
+
 ----------------------------------------------------------
+                     Config file
+----------------------------------------------------------
+
+Read the example 'config.eg'. You can basically use any qemacs command
+with a C like syntax. Very useful to change default fonts, colors or
+keys.
+
+----------------------------------------------------------
+                     VT100 UTF8 Howto
+----------------------------------------------------------
+
+You can use the '-nw' option to force VT100 usage.
 
 To be able to use UTF8, you need a suitable font and xterm
 version. You can read the excellent 'UTF-8 and Unicode FAQ for
@@ -132,5 +194,39 @@ unifont      -gnu-unifont-medium-r-normal--16-160-75-75-c-80-iso10646-1
 
 5) Now you can use QEmacs (and other VT100 tools) in UTF8 mode. Try
    the example taken from yudit : TestPage.txt.
+
+----------------------------------------------------------
+                     X11 Howto
+----------------------------------------------------------
+
+QEmacs supports the Xft X11 extension (available on XFree >= 4.0.3)
+which allows you to use antialiased fonts. Simply modify the Makefile
+to add CONFIG_XFT.
+
+In either mode (Xft or standard X11 fonts), the '-fa' option selects
+the fixed font family. The QEmacs 'sans' and 'serif' families are
+mapped to the 'helvetica' and 'times' fonts respectively with standard
+X11 fonts. In Xft mode, 'sans' and 'serif' families are asked directly
+to Xft. Your XftConfig file should contains at least the following
+lines:
+
+---
+match any family == "serif"  edit family += "Times New Roman"; 
+match any family == "sans"  edit family += "Arial"; 
+---
+
+The option '-fs' selects the font size in points.
+
+----------------------------------------------------------
+                     Licensing
+----------------------------------------------------------
+
+QEmacs is released under the GNU Lesser General Public License (read
+the accompagning COPYING file).
+
+Since I want to have total control on the licensing terms of the
+QEmacs core, I accept patches to the existing QEmacs files ONLY if you
+explicitely state that I will be able to change the licensing terms as
+I want.
 
 Fabrice Bellard.

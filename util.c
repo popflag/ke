@@ -1,0 +1,451 @@
+/*
+ * Utilities for qemacs.
+ * Copyright (c) 2001 Fabrice Bellard.
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ */
+#include <stdlib.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <dirent.h>
+#include <fnmatch.h>
+#include <ctype.h>
+
+#include "qe.h"
+
+struct FindFileState {
+    char path[1024];
+    char dirpath[1024]; /* current dir path */
+    char pattern[1024]; /* search pattern */
+    const char *bufptr;
+    DIR *dir;
+};
+
+FindFileState *find_file_open(const char *path, const char *pattern)
+{
+    FindFileState *s;
+
+    s = malloc(sizeof(FindFileState));
+    if (!s)
+        return NULL;
+    pstrcpy(s->path, sizeof(s->path), path);
+    pstrcpy(s->pattern, sizeof(s->pattern), pattern);
+    s->bufptr = s->path;
+    s->dir = NULL;
+    return s;
+}
+                     
+
+int find_file_next(FindFileState *s, char *filename, int filename_size_max)
+{
+    struct dirent *dirent;
+    const char *p;
+    char *q;
+    
+    if (s->dir == NULL)
+        goto redo;
+
+    for(;;) {
+        dirent = readdir(s->dir);
+        if (dirent == NULL) {
+        redo:
+            if (s->dir) {
+                closedir(s->dir);
+                s->dir = NULL;
+            }
+            p = s->bufptr;
+            if (*p == '\0')
+                return -1;
+            q = s->dirpath;
+            while (*p != ':' && *p != '\0') {
+                if ((q - s->dirpath) < sizeof(s->dirpath) - 1)
+                    *q++ = *p;
+                p++;
+            }
+            *q = '\0';
+            if (*p == ':')
+                p++;
+            s->bufptr = p;
+            s->dir = opendir(s->dirpath);
+            if (!s->dir)
+                goto redo;
+        } else {
+            if (fnmatch(s->pattern, dirent->d_name, 0) == 0) {
+                strcpy(filename, s->dirpath);
+                strcat(filename, "/");
+                strcat(filename, dirent->d_name);
+                return 0;
+            }
+        }
+    }
+}
+
+void find_file_close(FindFileState *s)
+{
+    if (s->dir) 
+        closedir(s->dir);
+}
+
+
+/* find a resource file */
+int find_resource_file(char *path, int path_size, const char *pattern)
+{
+    FindFileState *ffs;
+    int ret;
+
+    ffs = find_file_open(qe_state.res_path, pattern);
+    if (!ffs)
+        return -1;
+    ret = find_file_next(ffs, path, path_size);
+
+    find_file_close(ffs);
+
+    return ret;
+}
+
+void pstrcpy(char *dest, int dest_size, const char *src)
+{
+    char *end;
+
+    if (dest_size <= 0)
+        return;
+    end = dest + dest_size - 1;
+    while (*src != '\0' && dest < end) {
+        *dest++ = *src++;
+    }
+    *dest = '\0';
+}
+
+void skip_spaces(const char **pp)
+{
+    const char *p;
+
+    p = *pp;
+    while (css_is_space(*p))
+        p++;
+    *pp = p;
+}
+
+int strstart(const char *str, const char *val, const char **ptr)
+{
+    const char *p, *q;
+    p = str;
+    q = val;
+    while (*q != '\0') {
+        if (*p != *q)
+            return 0;
+        p++;
+        q++;
+    }
+    *ptr = p;
+    return 1;
+}
+
+void get_str(const char **pp, char *buf, int buf_size, const char *stop)
+{
+    char *q;
+    const char *p;
+    int c;
+
+    p = *pp;
+    q = buf;
+    for(;;) {
+        c = *p;
+        if (c == '\0' || strchr(stop, c))
+            break;
+        if ((q - buf) < buf_size - 1)
+            *q++ = c;
+        p++;
+    }
+    *q = '\0';
+    *pp = p;
+}
+
+int css_get_enum(const char *str, const char *enum_str)
+{
+    int val, len;
+    const char *s, *s1;
+
+    s = enum_str;
+    val = 0;
+    len = strlen(str);
+    for(;;) {
+        s1 = strchr(s, ',');
+        if (!s1) {
+            if (!strcmp(s, str))
+                return val;
+            else
+                break;
+        } else {
+            if (len == (s1 - s) && !memcmp(s, str, len))
+                return val;
+            s = s1 + 1;
+        }
+        val++;
+    }
+    return -1;
+}
+
+unsigned short keycodes[] = {
+    KEY_LEFT,
+    KEY_RIGHT,
+    KEY_UP,
+    KEY_DOWN,
+    KEY_CTRL_LEFT,
+    KEY_CTRL_RIGHT,
+    KEY_CTRL_UP,
+    KEY_CTRL_DOWN,
+    KEY_BACKSPACE,
+    KEY_INSERT,
+    KEY_DELETE, 
+    KEY_PAGEUP,
+    KEY_PAGEDOWN,
+    KEY_HOME,
+    KEY_END,
+    ' ',
+    KEY_RET,
+    KEY_ESC,
+};
+
+const char *keystr[] = {
+    "left","right","up","down",
+    "C-left","C-right","C-up","C-down",
+    "backspace","insert","delete","prior","next",
+    "begin","end",
+    "SPC", "RET", "ESC",
+};
+
+static int strtokey1(const char *p)
+{
+    int i, n;
+
+    for(i=0;i<sizeof(keycodes)/sizeof(keycodes[0]);i++) {
+        if (!strcmp(p, keystr[i]))
+            return keycodes[i];
+    }
+    if (p[0] == 'f' && isdigit(p[1])) {
+        p++;
+        n = *p - '0';
+        if (isdigit(p[1]))
+            n = n * 10 + *p - '0';
+        if (n == 0)
+            n = 1;
+        return KEY_F1 + n - 1;
+    }
+    return charset_to_unicode(p, CHARSET_UTF8);
+}
+
+int strtokey(const char **pp)
+{
+    const char *p;
+    int key;
+
+    /* XXX: handle all cases */
+    p = *pp;
+    if (p[0] == 'C' && p[1] == '-') {
+        /* control */
+        p += 2;
+        key = strtokey1(p);
+        if (key >= 'a' && key <= 'z')
+            key = KEY_CTRL(key);
+    } else if (p[0] == 'M' && p[1] == '-') { 
+        p += 2;
+        key = strtokey1(p);
+        if (key >= 'a' && key <= 'z')
+            key = KEY_META(key);
+    } else {
+        key = strtokey1(p);
+    }
+    while (*p != ' ' && *p != '\0')
+        p++;
+    *pp = p;
+    return key;
+}
+
+void keytostr(char *buf, int buf_size, int key)
+{
+    int i;
+    for(i=0;i<sizeof(keycodes)/sizeof(keycodes[0]);i++) {
+        if (keycodes[i] == key) {
+            pstrcpy(buf, buf_size, keystr[i]);
+            return;
+        }
+    }
+    if (key >= KEY_META(' ') && key <= KEY_META('~')) {
+        snprintf(buf, buf_size, "M-%c", key & 0xff);
+    } else if (key == 0) {
+        pstrcpy(buf, buf_size, "C-@");
+    } else if (key >= 1 && key <= 31) {
+        snprintf(buf, buf_size, "C-%c", key + 'a' - 1);
+    } else {
+        unicode_to_charset(buf, key, CHARSET_UTF8);
+    }
+}
+
+typedef struct ColorDef {
+    char *name;
+    unsigned int color;
+} ColorDef;
+
+static const ColorDef css_colors[] = {
+    /*from HTML 4.0 spec */
+    { "black", QERGB(0x00, 0x00, 0x00) },
+    { "green", QERGB(0x00, 0x80, 0x00) },
+    { "silver", QERGB(0xc0, 0xc0, 0xc0) },
+    { "lime", QERGB(0x00, 0xff, 0x00) },
+
+    { "gray", QERGB(0xbe, 0xbe, 0xbe) },
+    { "olive", QERGB(0x80, 0x80, 0x00) },
+    { "white", QERGB(0xff, 0xff, 0xff) },
+    { "yellow", QERGB(0xff, 0xff, 0x00) },
+
+    { "maroon", QERGB(0x80, 0x00, 0x00) },
+    { "navy", QERGB(0x00, 0x00, 0x80) },
+    { "red", QERGB(0xff, 0x00, 0x00) },
+    { "blue", QERGB(0x00, 0x00, 0xff) },
+
+    { "purple", QERGB(0x80, 0x00, 0x80) },
+    { "teal", QERGB(0x00, 0x80, 0x80) },
+    { "fuchsia", QERGB(0xff, 0x00, 0xff) },
+    { "aqua", QERGB(0x00, 0xff, 0xff) },
+    
+    /* more colors */
+    { "cyan", QERGB(0x00, 0xff, 0xff) },
+    { "magenta", QERGB(0xff, 0x00, 0xff) },
+    { "transparent", COLOR_TRANSPARENT },
+};
+
+/* XXX: make HTML parsing optional ? */
+int css_get_color(int *color_ptr, const char *p)
+{
+    const ColorDef *def;
+    int len, v, i, n;
+    unsigned char rgba[4];
+
+    /* search in table */
+    def = css_colors;
+    for(;;) {
+        if (def >= css_colors + (sizeof(css_colors) / sizeof(css_colors[0])))
+            break;
+        if (!strcasecmp(p, def->name)) {
+            *color_ptr = def->color;
+            return 0;
+        }
+        def++;
+    }
+    
+    rgba[3] = 0;
+    if (isxdigit(*p)) {
+        goto parse_num;
+    } else if (*p == '#') {
+        /* handle '#' notation */
+        p++;
+    parse_num:
+        len = strlen(p);
+        switch(len) {
+        case 3:
+            for(i=0;i<3;i++) {
+                v = to_hex(*p++);
+                rgba[i] = v | (v << 4);
+            }
+            break;
+        case 6:
+            for(i=0;i<3;i++) {
+                v = to_hex(*p++) << 4;
+                v |= to_hex(*p++);
+                rgba[i] = v;
+            }
+            break;
+        default:
+            /* error */
+            return -1;
+        }
+    } else if (strstart(p, "rgb(", &p)) {
+        n = 3;
+        goto parse_rgba;
+    } else if (strstart(p, "rgba(", &p)) {
+        /* extension for alpha */
+        n = 4;
+    parse_rgba:
+        for(i=0;i<n;i++) {
+            /* XXX: floats ? */
+            skip_spaces(&p);
+            v = strtol(p, (char **)&p, 0);
+            if (*p == '%') {
+                v = (v * 255) / 100;
+                p++;
+            }
+            rgba[i] = v;
+            skip_spaces(&p);
+            if (*p == ',')
+                p++;
+        }
+    } else {
+        return -1;
+    }
+    *color_ptr = (rgba[0] << 16) | (rgba[1] << 8) |
+        (rgba[2]) | (rgba[3] << 24);
+    return 0;
+}
+
+/* return 0 if unknown font */
+int css_get_font_family(const char *str)
+{
+    int v;
+    if (!strcasecmp(str, "serif"))
+        v = QE_FAMILY_SERIF;
+    else if (!strcasecmp(str, "sans"))
+        v = QE_FAMILY_SANS;
+    else if (!strcasecmp(str, "fixed") ||
+             !strcasecmp(str, "monospace"))
+        v = QE_FAMILY_FIXED;
+    else
+        v = 0; /* inherit */
+    return v;
+}
+
+/* a = a union b */
+void css_union_rect(CSSRect *a, CSSRect *b)
+{
+    if (css_is_null_rect(b))
+        return;
+    if (css_is_null_rect(a)) {
+        *a = *b;
+    } else {
+        if (b->x1 < a->x1)
+            a->x1 = b->x1;
+        if (b->y1 < a->y1)
+            a->y1 = b->y1;
+        if (b->x2 > a->x2)
+            a->x2 = b->x2;
+        if (b->y2 > a->y2)
+            a->y2 = b->y2;
+    }
+}
+
+#ifdef __TINYC__
+
+/* the glibc folks use wrappers, but forgot to put a compatibility
+   function for non GCC compilers ! */
+int stat (__const char *__path,
+          struct stat *__statbuf)
+{
+    return __xstat (_STAT_VER, __path, __statbuf);
+}
+#endif
+

@@ -1,1 +1,10 @@
+version 0.3pre6:
+
+- small fixes in shell mode.
+- compile fixes in x11.c
+- reactivated HTML/CSS renderer.
+- add TinyC compile script (see qe.tcc)
+
+version 0.2 - first public release
+
 version 0.1 - initial alpha release
