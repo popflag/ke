@@ -404,7 +404,10 @@ struct CSSContext;
 typedef struct CSSContext {
     CSSStyleSheet *style_sheet;
     QEditScreen *screen;
+    /* edit buffer */
     EditBuffer *b;
+    /* selection handling */
+    int selection_start, selection_end;
     /* private content */
     int media;     /* initialized when creating CSSContext */
     int px_size; /* px unit size, in displayed pixels (CSS_LENGTH_FRAC_BASE) */
@@ -413,9 +416,9 @@ typedef struct CSSContext {
     CSSRect bg_rect; /* temporary for css_display */
     CSSAbortFunc *abort_func;
     void *abort_opaque;
+    int nb_props; /* statistics */
     /* css attributes for the boxes are shared here */
     CSSState *hash_props[PROPS_HASH_SIZE]; 
-    int nb_props; /* statistics */
 } CSSContext;
 
 void css_init(void);

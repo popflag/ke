@@ -306,6 +306,7 @@ ModeDef ascii_mode = {
     move_bol: hex_move_bol,
     move_eol: hex_move_eol,
     scroll_up_down: text_scroll_up_down,
+    write_char: text_write_char,
     mouse_goto: text_mouse_goto,
 };
 

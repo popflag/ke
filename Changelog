@@ -1,3 +1,14 @@
+version 0.3pre10:
+
+- swapped C-v & M-v (Mark Burton)
+- added wheel mouse support (Laurent Charriere)
+- added paragraph functions (M-q, M-{, M-}).
+- added find-alternate-file (C-x C-v)
+- added default path in all file commands.
+- selection only changes bg & fg color.
+- first HTML selection display code.
+- fixed left key handling in column zero.
+
 version 0.3pre9:
 
 - css: faster properties handling, added 'content' property and pseudo

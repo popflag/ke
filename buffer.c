@@ -1236,3 +1236,41 @@ int eb_get_strline(EditBuffer *b, char *buf, int buf_size,
     *offset_ptr = offset;
     return buf_ptr - buf;
 }
+
+int eb_goto_bol(EditBuffer *b, int offset)
+{
+    int c, offset1;
+
+    for(;;) {
+        c = eb_prevc(b, offset, &offset1);
+        if (c == '\n')
+            break;
+        offset = offset1;
+    }
+    return offset;
+}
+
+int eb_is_empty_line(EditBuffer *b, int offset)
+{
+    int c;
+
+    for(;;) {
+        c = eb_nextc(b, offset, &offset);
+        if (c == '\n')
+            return 1;
+        if (!isspace(c))
+            break;
+    }
+    return 0;
+}
+
+int eb_next_line(EditBuffer *b, int offset)
+{
+    int c;
+    for(;;) {
+        c = eb_nextc(b, offset, &offset);
+        if (c == '\n')
+            break;
+    }
+    return offset;
+}

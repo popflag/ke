@@ -1188,6 +1188,17 @@ static void html_eval_tag(CSSBox *box)
         arg.length.val = height;
         arg.length.unit = CSS_UNIT_PIXEL;
         css_add_prop(&last_prop, CSS_height, &arg);
+
+        /* floating images */
+        value = css_attr_strlower(box, CSS_ID_align);
+        if (value) {
+            val = css_get_enum(value, "left,right");
+            if (val >= 0) {
+                arg.length.val = val + CSS_FLOAT_LEFT;
+                arg.length.unit = CSS_UNIT_NONE;
+                css_add_prop(&last_prop, CSS_float, &arg);
+            }
+        }
         break;
     case CSS_ID_body:
         value = css_attr_str(box, CSS_ID_text);
@@ -1198,7 +1209,7 @@ static void html_eval_tag(CSSBox *box)
         }
         break;
     case CSS_ID_font:
-        value = css_attr_str(box, CSS_ID_text);
+        value = css_attr_str(box, CSS_ID_color);
         if (value && !css_get_color(&color, value)) {
             arg.length.val = color;
             arg.length.unit = CSS_UNIT_NONE;

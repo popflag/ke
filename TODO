@@ -1,10 +1,14 @@
 General TODO:
 ------------
+- bufed segfault
+- center screen in M-%
+- isearch: C-a, C-w ... should work
 - improve speed of text renderer / improve truncate mode (merge some
   good parts with CSS renderer ?). Suppress CRC hack (not reliable).
 
 C TODO:
 ------
+- java/javascript/c++ colorization
 - add TAGS support:
   * recursive search of QTAGS file.
   * C decl parser
@@ -14,13 +18,13 @@ C TODO:
 HTML TODO:
 ---------
 
-- add selection display (with CSS style) as in text mode.
+- XML text edit mode (minimum = colorize)
+
+- add more HTML -> CSS rules (ALT for images, <FONT>, ...)
+
+- add doc book mode
 
 - OPTIMIZE eb_nextc et al (big speed improvement).
-
-- add more HTML -> CSS rules (ALT for images, ...)
-
-- XML text edit mode (minimum = colorize)
 
 - polish end of line offset support.
 
@@ -31,6 +35,8 @@ HTML TODO:
 Ideas:
 -----
 
+- vertical scroll bar
+- better Makefile (select modes)
 - add auto close buffer flag (for list mode)
 - improve dired (file commands, nicer display)
 - rethink mode specific commands -> add inheritance for all commands ?

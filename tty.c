@@ -28,7 +28,6 @@
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/time.h>
-#include <assert.h>
 
 #include "qe.h"
 
@@ -391,27 +390,55 @@ static void term_draw_text(QEditScreen *s, QEFont *font,
     unsigned int cc;
     
     if (y < s->clip_y1 ||
-        y >= s->clip_y2 || x >= s->clip_x2)
+        y >= s->clip_y2 || 
+        x >= s->clip_x2)
         return;
     
-    fgcolor = get_tty_color(color);
-    ptr = ts->screen + y * s->width + x;
-
     ts->line_updated[y] = 1;
+    fgcolor = get_tty_color(color);
+    ptr = ts->screen + y * s->width;
+
+    if (x < s->clip_x1) {
+        ptr += s->clip_x1;
+        /* left clip */
+        while (len > 0) {
+            cc = *str++;
+            len--;
+            w = term_glyph_width(s, font, cc);
+            x += w;
+            if (x >= s->clip_x1) {
+                /* now we are on the screen. need to put spaces for
+                   wide chars */
+                n = x;
+                if (s->clip_x2 < n)
+                    n = s->clip_x2;
+                n -= s->clip_x1;
+                for(; n > 0; n--) {
+                    ptr->fgcolor = fgcolor;
+                    ptr->ch = ' ';
+                    ptr++;
+                }
+                break;
+            }
+        }
+    } else {
+        ptr += x;
+    }
     for (; len > 0; len--) {
         cc = *str++;
         w = term_glyph_width(s, font, cc);
-        if (x >= s->clip_x1 && (x + w) <= s->clip_x2) {
+        /* XXX: would need to put spacs for wide chars */
+        if (x + w > s->clip_x2) 
+            break;
+        ptr->fgcolor = fgcolor;
+        ptr->ch = cc;
+        ptr++;
+        n = w - 1;
+        while (n > 0) {
             ptr->fgcolor = fgcolor;
-            ptr->ch = cc;
+            ptr->ch = 0xffff;
             ptr++;
-            n = w - 1;
-            while (n > 0) {
-                ptr->fgcolor = fgcolor;
-                ptr->ch = 0xffff;
-                ptr++;
-                n--;
-            }
+            n--;
         }
         x += w;
     }

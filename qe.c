@@ -1,4 +1,4 @@
-/*
+ /*
  * QEmacs, tiny but powerful multimode editor
  * Copyright (c) 2000, 2001, 2002 Fabrice Bellard.
  *
@@ -400,6 +400,170 @@ void text_move_word_left_right(EditState *s, int dir)
     }
 }
 
+/* paragraph handling */
+
+int eb_next_paragraph(EditBuffer *b, int offset)
+{
+    int text_found;
+
+    offset = eb_goto_bol(b, offset);
+    /* find end of paragraph */
+    text_found = 0;
+    for(;;) {
+        if (offset >= b->total_size)
+            break;
+        if (eb_is_empty_line(b, offset)) {
+            if (text_found)
+                break;
+        } else {
+            text_found = 1;
+        }
+        offset = eb_next_line(b, offset);
+    }
+    return offset;
+}
+
+int eb_start_paragraph(EditBuffer *b, int offset)
+{
+    for(;;) {
+        offset = eb_goto_bol(b, offset);
+        if (offset <= 0)
+            break;
+        /* check if only spaces */
+        if (eb_is_empty_line(b, offset)) {
+            offset = eb_next_line(b, offset);
+            break;
+        }
+        eb_prevc(b, offset, &offset);
+    }
+    return offset;
+}
+
+void do_backward_paragraph(EditState *s)
+{
+    int offset;
+
+    offset = s->offset;
+    /* skip empty lines */
+    for(;;) {
+        if (offset <= 0)
+            break;
+        offset = eb_goto_bol(s->b, offset);
+        if (!eb_is_empty_line(s->b, offset))
+            break;
+        /* line just before */
+        eb_prevc(s->b, offset, &offset);
+    }
+
+    offset = eb_start_paragraph(s->b, offset);
+
+    /* line just before */
+    eb_prevc(s->b, offset, &offset);
+    offset = eb_goto_bol(s->b, offset);
+
+    s->offset = offset;
+}
+
+void do_forward_paragraph(EditState *s)
+{
+    s->offset = eb_next_paragraph(s->b, s->offset);
+}
+
+#define PARAGRAPH_WIDTH 76
+
+void do_fill_paragraph(EditState *s)
+{
+    int par_start, par_end, col;
+    int offset, offset1, n, c, line_count, indent_size;
+    int chunk_start, word_start, word_size, word_count, space_size;
+    unsigned char buf[1];
+    
+    /* find start & end of paragraph */
+    par_start = eb_start_paragraph(s->b, s->offset);
+    par_end = eb_next_paragraph(s->b, par_start);
+    
+    /* compute indent size */
+    indent_size = 0;
+    offset = eb_next_line(s->b, par_start);
+    if (!eb_is_empty_line(s->b, offset)) {
+        while (offset < par_end) {
+            c = eb_nextc(s->b, offset, &offset);
+            if (!isspace(c))
+                break;
+            indent_size++;
+        }
+    }
+
+    /* suppress any spaces in between */
+    col = 0;
+    offset = par_start;
+    word_count = 0;
+    line_count = 0;
+    while (offset < par_end) {
+        /* skip spaces */
+        chunk_start = offset;
+        space_size = 0;
+        while (offset < par_end) {
+            c = eb_nextc(s->b, offset, &offset1);
+            if (!isspace(c))
+                break;
+            offset = offset1;
+            space_size++;
+        }
+        /* skip word */
+        word_start = offset;
+        word_size = 0;
+        while (offset < par_end) {
+            c = eb_nextc(s->b, offset, &offset1);
+            if (isspace(c))
+                break;
+            offset = offset1;
+            word_size++;
+        }
+        
+        if (word_count == 0) {
+            /* first word: preserve spaces */
+            col += space_size + word_size;
+        } else {
+            /* insert space single space then word */
+            if (offset == par_end || 
+                (col + 1 + word_size > PARAGRAPH_WIDTH)) {
+                buf[0] = '\n';
+                eb_write(s->b, chunk_start, buf, 1);
+                chunk_start++;
+                if (offset < par_end) {
+                    /* indent */
+                    buf[0] = ' ';
+                    for(n = indent_size; n > 0; n--)
+                        eb_insert(s->b, chunk_start, buf, 1);
+                    chunk_start += indent_size;
+
+                    word_start += indent_size;
+                    offset += indent_size;
+                    par_end += indent_size;
+                }
+                col = word_size + indent_size;
+            } else {
+                buf[0] = ' ';
+                eb_write(s->b, chunk_start, buf, 1);
+                chunk_start++;
+                col += 1 + word_size;
+            }
+
+            /* remove all other spaces if needed */
+            n = word_start - chunk_start;
+            if (n > 0) {
+                eb_delete(s->b, chunk_start, n);
+                offset -= n;
+                par_end -= n;
+            }
+        }
+        word_count++;
+    }
+}
+
+
+
 void do_delete_char(EditState *s)
 {
     int offset1;
@@ -608,20 +772,19 @@ void do_scroll_up_down(EditState *s, int dir)
         s->mode->scroll_up_down(s, dir);
 }
 
-void text_scroll_up_down(EditState *s, int dir)
+void perform_scroll_up_down(EditState *s, int h)
 {
-    int h, line_height;
     ScrollContext m1, *m = &m1;
     DisplayState ds1, *ds = &ds1;
+    int dir;
 
-    /* try to round to a line height */
-    line_height = get_line_height(s->screen, s->default_style);
-    h = (s->height / line_height) - 1;
-    if (h < 1)
-        h = 1;
-    h = h * line_height;
+    if (h < 0)
+        dir = -1;
+    else
+        dir = 1;
+        
     /* move display up/down */
-    s->y_disp -= dir * h;
+    s->y_disp -= h;
 
     /* y_disp should not be > 0. So we update offset_top until we have
        it negative */
@@ -654,6 +817,19 @@ void text_scroll_up_down(EditState *s, int dir)
     s->offset = m->offset_found;
 }
 
+void text_scroll_up_down(EditState *s, int dir)
+{
+    int h, line_height;
+    /* try to round to a line height */
+    line_height = get_line_height(s->screen, s->default_style);
+    h = (s->height / line_height) - 1;
+    if (h < 1)
+        h = 1;
+    h = h * line_height;
+    
+    perform_scroll_up_down(s, dir * h);
+}
+
 /* called each time the cursor could be displayed */
 typedef struct {
     int yd;
@@ -674,7 +850,7 @@ static int left_right_cursor_func(DisplayState *ds,
     if (line_num == m->yd && 
         ((m->dir < 0 && x < m->xd) || 
          (m->dir > 0 && x > m->xd))) {
-        /* find the closest char in the right direction */
+        /* find the closest char in the correct direction */
         d = abs(x - m->xd);
         if (d < m->xdmin) {
             m->xdmin = d;
@@ -730,10 +906,10 @@ void text_move_left_right_visual(EditState *s, int dir)
                 if (!m->after_found)
                    break;
             } else {
-                if (s->offset_top <= 0)
-                    break;
                 /* no suitable position found : go to previous line */
                 if (yc <= 0) {
+                    if (s->offset_top <= 0)
+                        break;
                     s->offset_top = s->mode->text_backward_offset(s, s->offset_top - 1);
                     /* adjust y_disp so that the cursor is at the same position */
                     s->y_disp += cm.yc;
@@ -1243,7 +1419,7 @@ static void apply_style(QEStyleDef *style, int style_index)
     } else 
 #endif
     {
-        s = &qe_styles[style_index];
+        s = &qe_styles[style_index & ~QE_STYLE_SEL];
         if (s->fg_color != COLOR_TRANSPARENT)
             style->fg_color = s->fg_color;
         if (s->bg_color != COLOR_TRANSPARENT)
@@ -1253,6 +1429,14 @@ static void apply_style(QEStyleDef *style, int style_index)
         if (s->font_size != 0)
             style->font_size = s->font_size;
     }
+    /* for selection, we need a special handling because only color is
+           changed */
+    if (style_index & QE_STYLE_SEL) {
+        s = &qe_styles[QE_STYLE_SELECTION];
+        style->fg_color = s->fg_color;
+        style->bg_color = s->bg_color;
+    }
+
 }
 
 void get_style(EditState *e, QEStyleDef *style, int style_index)
@@ -1870,7 +2054,7 @@ int display_char_bidir(DisplayState *s, int offset1, int offset2,
         
         if ((offset1 >= offset && offset1 < mark) ||
             (offset1 >= mark && offset1 < offset))
-            style = QE_STYLE_SELECTION;
+            style |= QE_STYLE_SEL;
     }
 
     ch = ch & ~STYLE_MASK;
@@ -3081,6 +3265,7 @@ int edit_line(char *buf, int buf_size, const char *input,
     int len, ret;
 
     b = eb_new("*minibuf*", BF_SYSTEM);
+
     s = edit_new (b, 0, qs->screen->height - qs->status_height,
                   qs->screen->width, qs->status_height, 0);
     do_set_mode(s, &minibuffer_mode, NULL);
@@ -3089,6 +3274,13 @@ int edit_line(char *buf, int buf_size, const char *input,
     s->bidir = 0;
     s->default_style = QE_STYLE_MINIBUF;
     s->wrap = WRAP_TRUNCATE;
+
+    /* add default input */
+    if (input) {
+        len = strlen(input);
+        eb_write(b, 0, (u8 *)input, len);
+        s->offset = len;
+    }
 
     saved_active = qs->active_window;
     qs->active_window = s;
@@ -3215,17 +3407,6 @@ EditState *find_window_right(EditState *s)
 }
 #endif
 
-void do_insert_file(EditState *s)
-{
-    char buf[256];
-
-    if (edit_line(buf, sizeof(buf), NULL, 
-                  "Insert file: ", NULL, file_completion) > 0) {
-        if (load_buffer(s->b, buf, s->offset) < 0)
-            put_status(s, "Could not read %s", buf);
-    }
-}
-
 static StringArray buffer_history;
 
 int read_buffer(char *bufname, int bufname_size, char *defbufname,
@@ -3350,7 +3531,23 @@ void do_kill_buffer(EditState *s, const char *bufname1)
 
 static StringArray file_history;
 
-void do_load(EditState *s, const char *filename1)
+/* compute default path for find/save buffer */
+void get_default_path(EditState *s, char *buf, int buf_size)
+{
+    EditBuffer *b = s->b;
+    char buf1[1024];
+    const char *filename;
+
+    if ((b->flags & BF_SYSTEM) || b->name[0] == '*') {
+        canonize_absolute_path(buf1, sizeof(buf1), "a");
+        filename = buf1;
+    } else {
+        filename = s->b->filename;
+    }
+    pathname(buf, buf_size, filename);
+}
+
+void do_load1(EditState *s, const char *filename1, int kill_buffer)
 {
     char buf[1024];
     char filename[1024];
@@ -3359,15 +3556,25 @@ void do_load(EditState *s, const char *filename1)
     ModeProbeData probe_data;
     EditBuffer *b;
     struct stat st;
+    const char *msg;
 
     if (filename1 == NULL) {
-        if (edit_line(buf, sizeof(buf), buf, 
-                      "Find file: ", &file_history, file_completion) < 0)
+        if (kill_buffer)
+            msg = "Find alternate file: ";
+        else
+            msg = "Find file: ";
+        get_default_path(s, filename, sizeof(filename));
+        if (edit_line(buf, sizeof(buf), filename, 
+                      msg, &file_history, file_completion) < 0)
             return;
     } else {
         strcpy(buf, filename1);
     }
     
+    if (kill_buffer) {
+        do_kill_buffer(s, s->b->name);
+    }
+
     /* compute full name */
     canonize_absolute_path(filename, sizeof(filename), buf);
 
@@ -3440,9 +3647,33 @@ void do_load(EditState *s, const char *filename1)
     do_set_mode(s, selected_mode, NULL);
 }
 
+void do_load(EditState *s, const char *filename)
+{
+    do_load1(s, filename, 0);
+}
+
+void do_find_alternate_file(EditState *s, const char *filename)
+{
+    do_load1(s, filename, 1);
+}
+
+void do_insert_file(EditState *s)
+{
+    char buf[1024];
+    char default_path[1024];
+
+    get_default_path(s, default_path, sizeof(default_path));
+    if (edit_line(buf, sizeof(buf), default_path, 
+                  "Insert file: ", &file_history, file_completion) > 0) {
+        if (load_buffer(s->b, buf, s->offset) < 0)
+            put_status(s, "Could not read %s", buf);
+    }
+}
+
 void do_save(EditState *s, int save_as)
 {
-    char buf[256];
+    char buf[1024];
+    char default_path[1024];
 
     if (!save_as && !s->b->modified) {
         put_status(s, "(No changes need to be saved)");
@@ -3450,7 +3681,8 @@ void do_save(EditState *s, int save_as)
     }
 
     if (save_as || s->b->filename[0] == '\0') {
-        if (edit_line(buf, sizeof(buf), s->b->filename, 
+        get_default_path(s, default_path, sizeof(default_path));
+        if (edit_line(buf, sizeof(buf), default_path, 
                       "Write file: ", &file_history, file_completion) < 0)
             return;
         set_filename(s->b, buf);
@@ -4530,6 +4762,15 @@ static void save_selection(void)
     }
 }
 
+/* XXX: need a more general scheme for other modes such as HTML/image */
+void wheel_scroll_up_down(EditState *s, int dir)
+{
+    int line_height;
+
+    line_height = get_line_height(s->screen, s->default_style);
+    perform_scroll_up_down(s, dir * WHEEL_SCROLL_STEP * line_height);
+}
+
 void mouse_event(QEEvent *ev)
 {
     QEmacsState *qs = &qe_state;
@@ -4561,6 +4802,12 @@ void mouse_event(QEEvent *ev)
                         break;
                     case QE_BUTTON_MIDDLE:
                         do_yank(e);
+                        break;
+                    case QE_WHEEL_UP:
+                        wheel_scroll_up_down(e, -1);
+                        break;
+                    case QE_WHEEL_DOWN:
+                        wheel_scroll_up_down(e, 1);
                         break;
                     }
                     edit_display(qs);

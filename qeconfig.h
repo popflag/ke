@@ -9,8 +9,8 @@ CmdDef basic_commands[] = {
     CMD1( KEY_CTRL('f'), KEY_RIGHT, "forward-char", do_left_right, 1 )
     CMD1( KEY_META('b'), KEY_CTRL_LEFT, "backward-word", do_word_right, -1 )
     CMD1( KEY_META('f'), KEY_CTRL_RIGHT, "forward-word", do_word_right, 1 )
-    CMD1( KEY_CTRL('v'), KEY_PAGEUP, "scroll-up", do_scroll_up_down, -1 )
-    CMD1( KEY_META('v'), KEY_PAGEDOWN, "scroll-down", do_scroll_up_down, 1 )
+    CMD1( KEY_META('v'), KEY_PAGEUP, "scroll-down", do_scroll_up_down, -1 )
+    CMD1( KEY_CTRL('v'), KEY_PAGEDOWN, "scroll-up", do_scroll_up_down, 1 )
     CMD0( KEY_HOME, KEY_CTRL('a'), "beginning-of-line", do_bol)
     CMD0( KEY_END, KEY_CTRL('e'), "end-of-line", do_eol)
     CMD0( KEY_ESC1(2), KEY_NONE, "overwrite-mode", do_insert)
@@ -32,6 +32,8 @@ CmdDef basic_commands[] = {
     CMD1( KEY_CTRLX(KEY_CTRL('w')), KEY_NONE, "write-file", do_save, 1 )
     CMD0( KEY_CTRLX(KEY_CTRL('c')), KEY_NONE, "suspend-emacs", do_quit )
     CMD1s( KEY_CTRLX(KEY_CTRL('f')), KEY_NONE, "find-file", do_load, NULL )
+    CMD1s( KEY_CTRLX(KEY_CTRL('v')), KEY_NONE, "find-alternate-file", 
+           do_find_alternate_file, NULL )
     CMD1s( KEY_CTRLX('b'), KEY_NONE, 
            "switch-to-buffer", do_switch_to_buffer, NULL )
     CMD1s( KEY_CTRLX('k'), KEY_NONE, 
@@ -50,6 +52,9 @@ CmdDef basic_commands[] = {
     CMDss( KEY_NONE, KEY_NONE, "global-set-key", do_global_set_key)
     CMD0( KEY_CTRLX(KEY_CTRL('q')), KEY_NONE, "vc-toggle-read-only", 
           do_toggle_read_only)
+    CMD0( KEY_META('q'), KEY_NONE, "fill-paragraph", do_fill_paragraph)
+    CMD0( KEY_META('{'), KEY_NONE, "backward-paragraph", do_backward_paragraph)
+    CMD0( KEY_META('}'), KEY_NONE, "forward-paragraph", do_forward_paragraph)
 
     /* keyboard macros */
     CMD0( KEY_CTRLX('('), KEY_NONE, "start-kbd-macro", do_start_macro)

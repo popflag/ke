@@ -175,6 +175,7 @@ void canonize_absolute_path(char *buf, int buf_size, const char *path1)
     char path[1024];
 
     if (path1[0] != '/') {
+        /* XXX: should call it again */
         getcwd(path, sizeof(path));
         pstrcat(path, sizeof(path), "/");
         pstrcat(path, sizeof(path), path1);
@@ -195,6 +196,25 @@ const char *basename(const char *filename)
         p++;
         return p;
     }
+}
+
+/* extract the pathname (and the trailing '/') */
+const char *pathname(char *buf, int buf_size, const char *filename)
+{
+    const char *p;
+    int len;
+
+    p = strrchr(filename, '/');
+    if (!p) {
+        pstrcpy(buf, buf_size, filename);
+    } else {
+        len = p - filename + 1;
+        if (len > buf_size - 1)
+            len = buf_size - 1;
+        memcpy(buf, filename, len);
+        buf[len] = '\0';
+    }
+    return buf;
 }
 
 /* find a resource file */

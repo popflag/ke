@@ -52,6 +52,7 @@ void find_file_close(FindFileState *s);
 void canonize_path(char *buf, int buf_size, const char *path);
 void canonize_absolute_path(char *buf, int buf_size, const char *path1);
 const char *basename(const char *filename);
+const char *pathname(char *buf, int buf_size, const char *filename);
 
 int find_resource_file(char *path, int path_size, const char *pattern);
 char *pstrcpy(char *buf, int buf_size, const char *s);
@@ -217,6 +218,12 @@ typedef struct QEExposeEvent {
 #define QE_BUTTON_LEFT   0x0001
 #define QE_BUTTON_MIDDLE 0x0002
 #define QE_BUTTON_RIGHT  0x0004
+#define QE_WHEEL_UP      0x0008
+#define QE_WHEEL_DOWN    0x0010
+
+/* should probably go somewhere else, or in the config file */
+/* how many text lines to scroll when mouse wheel is used */
+#define WHEEL_SCROLL_STEP 4
 
 typedef struct QEButtonEvent {
     enum QEEventType type;
@@ -391,6 +398,9 @@ int eb_get_line(EditBuffer *b, unsigned int *buf, int buf_size,
                 int *offset_ptr);
 int eb_get_strline(EditBuffer *b, char *buf, int buf_size,
                    int *offset_ptr);
+int eb_goto_bol(EditBuffer *b, int offset);
+int eb_is_empty_line(EditBuffer *b, int offset);
+int eb_next_line(EditBuffer *b, int offset);
 
 /* qe module handling */
 
@@ -785,6 +795,9 @@ typedef struct ModeDef {
 #define TTY_GET_BG(color) ((color) & 7)
 
 extern unsigned int tty_colors[]; /* from tty.c */
+
+/* special selection style (cumulative with another style) */
+#define QE_STYLE_SEL     0x400
 
 enum QEStyle {
 #define STYLE_DEF(constant, name, fg_color, bg_color, \

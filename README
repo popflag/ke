@@ -180,9 +180,4 @@ The option '-fs' selects the font size in points.
 QEmacs is released under the GNU Lesser General Public License (read
 the accompagning COPYING file).
 
-Since I want to have total control on the licensing terms of the
-QEmacs core, I accept patches to the existing QEmacs files ONLY if you
-explicitely state that I will be able to change the licensing terms as
-I want.
-
 Fabrice Bellard.

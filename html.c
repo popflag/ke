@@ -147,7 +147,7 @@ static void html_display(EditState *s)
     HTMLState *hs = s->mode_data;
     CSSRect cursor_pos;
     DirType dirc;
-    int n, cursor_found, d, ret;
+    int n, cursor_found, d, ret, sel_start, sel_end;
     CSSRect rect;
     EditBuffer *b;
 
@@ -256,6 +256,29 @@ static void html_display(EditState *s)
                 s->x_disp[0] -= d;
         }
 
+        
+        /* selection handling */
+        if (qe_state.colorize_selection) {
+            sel_start = s->b->mark;
+            sel_end = s->offset;
+            /* sort selection */
+            if (sel_end < sel_start) {
+                sel_end = s->b->mark;
+                sel_start = s->offset;
+            }
+        } else {
+            /* no active selection */
+            sel_start = 0;
+            sel_end = 0;
+        }
+
+        if (sel_start != hs->css_ctx->selection_start ||
+            sel_end != hs->css_ctx->selection_end) {
+            hs->css_ctx->selection_start = sel_start;
+            hs->css_ctx->selection_end = sel_end;
+            s->display_invalid = 1;
+        }
+
         if (hs->last_ydisp != s->y_disp ||
             hs->last_xdisp != s->x_disp[0] ||
             s->display_invalid) {
@@ -282,6 +305,7 @@ static void html_display(EditState *s)
             push_clip_rectangle(s->screen, &old_clip, &rect);
 
             timer_start();
+
             css_display(hs->css_ctx, hs->top_box, 
                         &rect, s->xleft + s->x_disp[0], s->ytop + s->y_disp);
             timer_stop("css_display");
@@ -809,7 +833,7 @@ static int html_mode_probe(ModeProbeData *p)
 }
 
 /* XXX: only works in insert mode */
-static void do_html_eletric(EditState *s, int key)
+static void do_html_electric(EditState *s, int key)
 {
     const char *str;
     str = find_entity_str(key);
@@ -825,9 +849,9 @@ static void do_html_eletric(EditState *s, int key)
 
 /* specific html commands */
 static CmdDef html_commands[] = {
-    CMD1( '<', KEY_NONE, "html-electric-lt", do_html_eletric, '<')
-    CMD1( '>', KEY_NONE, "html-electric-gt", do_html_eletric, '>')
-    CMD1( '&', KEY_NONE, "html-electric-amp", do_html_eletric, '&')
+    CMD1( '<', KEY_NONE, "html-electric-lt", do_html_electric, '<')
+    CMD1( '>', KEY_NONE, "html-electric-gt", do_html_electric, '>')
+    CMD1( '&', KEY_NONE, "html-electric-amp", do_html_electric, '&')
     CMD_DEF_END,
 };
 

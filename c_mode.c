@@ -209,23 +209,6 @@ void c_colorize_line(unsigned int *buf, int len,
 #define MAX_BUF_SIZE    512
 #define MAX_STACK_SIZE  64
 
-static int goto_bol(EditBuffer *b, int *offset_ptr)
-{
-    int n, c, offset, offset1;
-
-    offset = *offset_ptr;
-    n = 0;
-    for(;;) {
-        c = eb_prevc(b, offset, &offset1);
-        if (c == '\n')
-            break;
-        offset = offset1;
-        n++;
-    }
-    *offset_ptr = offset;
-    return n;
-}
-
 /* gives the position of the first non while space character in
    buf. TABs are counted correctly */
 static int find_indent1(EditState *s, unsigned int *buf)
@@ -280,7 +263,7 @@ static void do_c_indent(EditState *s)
     eb_get_pos(s->b, &line_num, &col_num, s->offset);
     line_num1 = line_num;
     offset = s->offset;
-    goto_bol(s->b, &offset);
+    offset = eb_goto_bol(s->b, offset);
     /* now find previous lines and compute indent */
     pos = 0;
     lpos = -1; /* position of the last instruction start */
@@ -293,7 +276,7 @@ static void do_c_indent(EditState *s)
             break;
         line_num--;
         eb_prevc(s->b, offsetl, &offsetl);
-        goto_bol(s->b, &offsetl);
+        offsetl = eb_goto_bol(s->b, offsetl);
         len = get_colorized_line(s, buf, MAX_BUF_SIZE - 1, offsetl, line_num);
         /* store indent position */
         pos1 = find_indent1(s, buf);
@@ -488,7 +471,7 @@ void do_c_indent_region(EditState *s)
     }
 }
 
-void do_c_eletric(EditState *s, int key)
+void do_c_electric(EditState *s, int key)
 {
     do_char(s, key);
     do_c_indent(s);
@@ -524,10 +507,10 @@ int c_mode_init(EditState *s, ModeSavedData *saved_data)
 static CmdDef c_commands[] = {
     CMD0( KEY_CTRL('i'), KEY_NONE, "c-indent-command", do_c_indent)
     CMD0( KEY_NONE, KEY_NONE, "c-indent-region", do_c_indent_region)
-    CMD1( ';', KEY_NONE, "c-electric-semi&comma", do_c_eletric, ';')
-    CMD1( ':', KEY_NONE, "c-electric-colon", do_c_eletric, ':')
-    CMD1( '{', KEY_NONE, "c-electric-obrace", do_c_eletric, '{')
-    CMD1( '}', KEY_NONE, "c-electric-cbrace", do_c_eletric, '}')
+    CMD1( ';', KEY_NONE, "c-electric-semi&comma", do_c_electric, ';')
+    CMD1( ':', KEY_NONE, "c-electric-colon", do_c_electric, ':')
+    CMD1( '{', KEY_NONE, "c-electric-obrace", do_c_electric, '{')
+    CMD1( '}', KEY_NONE, "c-electric-cbrace", do_c_electric, '}')
     CMD_DEF_END,
 };
 

@@ -549,6 +549,17 @@ static void term_draw_text(QEditScreen *s, QEFont *font,
     XSetFont(display, gc, xfont->fid);
     XDrawString16(display, window, gc,
                   x, y, x11_str, len);
+    /* underline synthesis */
+    if (font->style & QE_STYLE_UNDERLINE) {
+        int dy, h, w;
+        dy = (font->descent + 1) / 3;
+        h = (font->descent + 2) / 4;
+        if (h < 1)
+            h = 1;
+        w = XTextWidth16(xfont, x11_str, len);
+        XFillRectangle(display, window, gc, 
+                       x, y + dy, w, h);
+    }
 }
 #endif
 
@@ -740,6 +751,12 @@ static int get_unicode_key(QEditScreen *s, QEPollData *pd, QEEvent *ev)
                     break;
                 case Button3:
                     ev->button_event.button = QE_BUTTON_RIGHT;
+                    break;
+                case Button4:
+                    ev->button_event.button = QE_WHEEL_UP;
+                    break;
+                case Button5:
+                    ev->button_event.button = QE_WHEEL_DOWN;
                     break;
                 default:
                     continue;

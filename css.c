@@ -2418,6 +2418,82 @@ static void draw_borders(QEditScreen *scr,
     }
 }
 
+
+static void box_display_text(CSSContext *s, CSSBox *box, int x0, int y0)
+{
+    CSSState *props = box->props;
+    QEditScreen *scr = s->screen;
+    unsigned int line_buf[MAX_LINE_SIZE];
+    unsigned int glyphs[MAX_LINE_SIZE];
+    int offsets[MAX_LINE_SIZE + 1], *offsets_ptr;
+    unsigned int char_to_glyph_pos[MAX_LINE_SIZE], *ctg_ptr;
+    int len, x, i, p, offset0, len1, w;
+    QEFont *font;
+    CSSColor color;
+
+    if 
+#if 0
+        (s->selection_end > s->selection_start &&
+        box->content_type == CSS_CONTENT_TYPE_BUFFER &&
+        !(box->u.buffer.end <= s->selection_start ||
+          box->u.buffer.start >= s->selection_end)) 
+#else
+            (box->content_type == CSS_CONTENT_TYPE_BUFFER)
+#endif
+    {
+        /* more complicated selection highlighting */
+        offsets_ptr = offsets;
+        ctg_ptr = char_to_glyph_pos;
+    } else {
+        offsets_ptr = NULL;
+        ctg_ptr = NULL;
+    }
+        
+    len1 = box_get_text(s, line_buf, MAX_LINE_SIZE, offsets_ptr, box);
+    
+    len = unicode_to_glyphs(glyphs, ctg_ptr, MAX_LINE_SIZE, line_buf, len1, 
+                            box->embedding_level & 1);
+    if (len > 0) {
+        font = css_select_font(scr, props);
+        if (!offsets_ptr) {
+            /* fast code */
+            draw_text(scr, font,
+                      x0, y0 + font->ascent, glyphs, len, props->color);
+        } else {
+            /* slower and more complicated code for selection handling */
+            offsets[len1] = box->u.buffer.end;
+            x = x0;
+            for(i=0;i<len;i++) {
+                p = char_to_glyph_pos[i];
+                offset0 = offsets[p];
+                w = glyph_width(scr, font, glyphs[i]);
+                if (offset0 >= s->selection_start &&
+                    offset0 < s->selection_end) {
+                    color = qe_styles[QE_STYLE_SELECTION].bg_color;
+                    fill_rectangle(scr, x, y0, 
+                                   w, font->ascent + font->descent, color);
+                }
+                x += w;
+            }
+
+            x = x0;
+            for(i=0;i<len;i++) {
+                p = char_to_glyph_pos[i];
+                offset0 = offsets[p];
+                if (offset0 >= s->selection_start &&
+                    offset0 < s->selection_end)
+                    color = qe_styles[QE_STYLE_SELECTION].fg_color;
+                else
+                    color = props->color;
+                draw_text(scr, font,
+                          x, y0 + font->ascent, glyphs + i, 1, color);
+                w = glyph_width(scr, font, glyphs[i]);
+                x += w;
+            }
+        }
+    }
+}
+
 static void css_display_block(CSSContext *s, 
                               CSSBox *box, CSSState *props_parent,
                               CSSRect *clip_box, int x_parent, int y_parent)
@@ -2506,36 +2582,8 @@ static void css_display_block(CSSContext *s,
         }
         break;
     default:
-        {
-            /* final box with text inside */
-            unsigned int line_buf[MAX_LINE_SIZE];
-            unsigned int glyphs[MAX_LINE_SIZE];
-            int len;
-            QEFont *font;
-            
-            len = box_get_text(s, line_buf, MAX_LINE_SIZE, NULL, box);
-            
-            len = unicode_to_glyphs(glyphs, NULL, MAX_LINE_SIZE, line_buf, len, 
-                                    box->embedding_level & 1);
-            if (len > 0) {
-                font = css_select_font(scr, props);
-                draw_text(scr, font, 
-                          x0, y0 + font->ascent, glyphs, len, props->color);
-
-                /* currently, we synthetize underline here. should
-                   move to display layer ? */
-                if (props->text_decoration == CSS_TEXT_DECORATION_UNDERLINE &&
-                    !(scr->media & CSS_MEDIA_TTY)) {
-                    int dy, w;
-                    dy = (font->descent + 1) / 3;
-                    w = (font->descent + 2) / 4;
-                    if (w < 1)
-                        w = 1;
-                    fill_rectangle(scr, x0, y0 + font->ascent + dy, 
-                                   box->width, w, props->color);
-                }
-            }
-        }
+        /* final box with text inside */
+        box_display_text(s, box, x0, y0);
         break;
     }
 
