@@ -2,8 +2,8 @@
                      Compiling
 ----------------------------------------------------------
 
-* Please read the Makefile (currently no Configure tool) and modify
-  the options you need to change.
+* Launch the configure tool './configure'. You can look at the
+  possible options by typing './configure --help'.
 
 * Type 'make' to compile qemacs and its associated tools.
 
@@ -14,91 +14,6 @@
 ----------------------------------------------------------
 
 Read the file qe-doc.html.
-
-----------------------------------------------------------
-                     Plugins
-----------------------------------------------------------
-
-Plugins development:
-
-You can use the example in 'plugin-example/' to develop dynamically
-linked qemacs plugins (aka modules).
-
-Plugins can add any dynamic resource qemacs supports (modes, key
-bindings, ...). A plugin can be either statically linked or
-dynamically linked. Most of qemacs features are in fact statically
-linked plugins.
-
-----------------------------------------------------------
-                     VT100 UTF8 Howto
-----------------------------------------------------------
-
-You can use the '-nw' qemacs option to force VT100 usage.
-
-To be able to use UTF8, you need a suitable font and xterm
-version. You can read the excellent 'UTF-8 and Unicode FAQ for
-Unix/Linux' by Markus Kuhn (http://www.cl.cam.ac.uk/~mgk25/unicode.html).
-
-Here is a quick Howto:
-
-1) Grab a unicode font:
-
-- For small fonts including nearly all characters excluding
-  ideograms, look at: http://www.cl.cam.ac.uk/~mgk25/ucs-fonts.html. 
-  They are now included by default (since XFree86 4.01).
-
-- For a complete unicode font including ideograms : Roman Czyborra's
-  GNU Unicode font at http://czyborra.com/unifont/.
-
-2) Install them:
-
-- add the font files (for example 6x13.pcf and unifont.pcf) in
-  /usr/X11R6/lib/X11/fonts/misc :
-
-- add the aliases in /usr/X11R6/lib/X11/fonts/misc/fonts.alias:
-
-6x13         -misc-fixed-medium-r-semicondensed--13-120-75-75-c-60-iso10646-1
-unifont      -gnu-unifont-medium-r-normal--16-160-75-75-c-80-iso10646-1
-
-- run 'mkfontdir /usr/X11R6/lib/X11/fonts/misc/' to update the font
-  directory, then 'xset fp rehash' to update the X11 font database.
-
-3) Install the xterm patch level 146 including UTF8, and apply my
-   double width patch (included as xterm-146-dw-patch) so that you can
-   use 'unifont' directly. Newer xterm (in XFree86 >= 4.1) include my
-   patch, but double width chars are still incorrect (needs some
-   investigation).
-
-4) Launch xterm:
-
-   xterm -u8 -fn unifont
-
-5) Now you can use QEmacs (and other VT100 tools) in UTF8 mode. Try
-   the example taken from yudit : tests/TestPage.txt.
-
-----------------------------------------------------------
-                     X11 Xft Howto
-----------------------------------------------------------
-
-XXX: no longer maintained.
-
-QEmacs supports the Xft X11 extension (available on XFree >= 4.0.3)
-which allows you to use antialiased fonts. Simply modify the Makefile
-to add CONFIG_XFT.
-
-In either mode (Xft or standard X11 fonts), the '-fa' option selects
-the fixed font family. The QEmacs 'sans' and 'serif' families are
-mapped to the 'helvetica' and 'times' fonts respectively with standard
-X11 fonts. In Xft mode, 'sans' and 'serif' families are asked directly
-to Xft. Your XftConfig file should contains at least the following
-lines:
-
----
-match any family == "serif"  edit family += "Times New Roman"; 
-match any family == "sans"  edit family += "Arial"; 
----
-
-The option '-fs' selects the font size in points.
 
 ----------------------------------------------------------
                      Licensing

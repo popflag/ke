@@ -72,7 +72,7 @@ static int unihex_display(EditState *s, DisplayState *ds, int offset)
         if (j < len) {
             display_printhex(ds, pos[j], pos[j+1], buf[j], 4);
         } else {
-            if (s->hex_mode && !eof) {
+            if (!eof) {
                 eof = 1;
                 display_printf(ds, pos[j], pos[j] + 1, "    ");
             } else {
@@ -90,14 +90,10 @@ static int unihex_display(EditState *s, DisplayState *ds, int offset)
             b = buf[j];
             if (b < ' ' || b == 127)
                 b = '.';
-            if (!s->hex_mode) {
-                display_char(ds, pos[j], pos[j+1], b);
-            } else {
-                display_char(ds, -1, -1, b);
-            }
+            display_char(ds, pos[j], pos[j+1], b);
         } else {
             b = ' ';
-            if (!s->hex_mode && !eof) {
+            if (!eof) {
                 eof = 1;
                 display_char(ds, pos[j], pos[j] + 1, b);
             } else {
@@ -167,6 +163,7 @@ ModeDef unihex_mode = {
     move_left_right: unihex_move_left_right,
     move_bol: unihex_move_bol,
     move_eol: unihex_move_eol,
+    scroll_up_down: text_scroll_up_down,
     write_char: hex_write_char,
     mouse_goto: text_mouse_goto,
 };

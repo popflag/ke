@@ -245,21 +245,17 @@ void input_completion(StringArray *cs, const char *input)
     }
 }
 
-void do_set_input_method(EditState *s)
+void do_set_input_method(EditState *s, const char *input_str)
 {
-    char buf[128];
     InputMethod *m;
 
-    if (edit_line(buf, sizeof(buf), NULL, 
-                  "Input method: ", NULL, input_completion) <= 0) 
-        return;
     m = input_methods;
     for(;;) {
         if (!m) {
-            put_status(s, "'%s' not found", buf);
+            put_status(s, "'%s' not found", input_str);
             return;
         }
-        if (!strcmp(buf, m->name))
+        if (!strcmp(input_str, m->name))
             break;
         m = m->next;
     }
@@ -279,6 +275,7 @@ void init_input_methods(void)
 {
     register_input_method(&default_input_method);
     register_input_method(&unicode_input_method);
+    register_completion("input", input_completion);
 #ifdef CONFIG_ALL_KMAPS
     load_input_methods();
 #endif

@@ -67,6 +67,7 @@ static int shell_launched = 0;
 
 static int shell_mode_init(EditState *s, ModeSavedData *saved_data)
 {
+    s->tab_size = 8;
     s->wrap = WRAP_TRUNCATE;
     s->interactive = 1;
     set_colorize_func(s, NULL);
@@ -485,6 +486,72 @@ static int shell_get_colorized_line(EditState *e, unsigned int *buf, int buf_siz
 }
 
 /* buffer related functions */
+
+/* called when characters are available on the tty */
+static void shell_read_cb(void *opaque)
+{
+    ShellState *s = opaque;
+    unsigned char buf[1024];
+    int len, i;
+
+    len = read(s->pty_fd, buf, sizeof(buf));
+    if (len <= 0)
+        return;
+    
+    for(i=0;i<len;i++) tty_emulate(s, buf[i]);
+
+    /* now we do some refresh */
+    edit_display(&qe_state);
+    dpy_flush(qe_state.screen);
+}
+
+void shell_pid_cb(void *opaque, int status)
+{
+    ShellState *s = opaque;
+    EditBuffer *b = s->b;
+    QEmacsState *qs = &qe_state;
+    EditState *e;
+    char buf[1024];
+
+    if (s->is_shell) {
+        snprintf(buf, sizeof(buf), "\nProcess shell finished\n");
+    } else {
+        time_t ti;
+        char *time_str;
+        
+        ti = time(NULL);
+        time_str = ctime(&ti);
+        if (WIFEXITED(status))
+            status = WEXITSTATUS(status);
+        else
+            status = -1;
+        if (status == 0) {
+            snprintf(buf, sizeof(buf), "\nCompilation finished at %s", 
+                     time_str);
+        } else {
+            snprintf(buf, sizeof(buf), "\nCompilation exited abnormally with code %d at %s", 
+                     status, time_str);
+        }
+    }
+    eb_write(b, b->total_size, buf, strlen(buf));
+    set_pid_handler(s->pid, NULL, NULL);
+    s->pid = -1;
+    /* no need to leave the pty opened */
+    if (s->pty_fd >= 0) {
+        set_read_handler(s->pty_fd, NULL, NULL);
+        close(s->pty_fd);
+        s->pty_fd = -1;
+    }
+
+    /* remove shell input mode */
+    for(e = qs->first_window; e != NULL; e = e->next_window) {
+        if (e->b == b)
+            e->interactive = 0;
+    }
+    edit_display(&qe_state);
+    dpy_flush(qe_state.screen);
+}
+
 static void shell_close(EditBuffer *b)
 {
     ShellState *s = b->priv_data;
@@ -504,63 +571,10 @@ static void shell_close(EditBuffer *b)
         }
         s->pid = -1;
     }
+    if (s->pty_fd >= 0) {
+        set_read_handler(s->pty_fd, NULL, NULL);
+    }
     free(s);
-}
-
-static int shell_poll(EditBuffer *b, QEPollData *pd)
-{
-    QEmacsState *qs = &qe_state;
-    ShellState *s = b->priv_data;
-    EditState *e;
-    unsigned char buf[1024];
-    int len, i, status, ret, pid;
-
-    if (s->pid < 0)
-        return 0;
-    ret = 0;
-    len = read(s->pty_fd, buf, sizeof(buf));
-    if (len > 0) {
-        /* XXX: UTF8 support ? */
-        for(i=0;i<len;i++) tty_emulate(s, buf[i]);
-        ret |= 1;
-    } else {
-        poll_add_fd(pd, s->pty_fd, QE_POLLIN);
-    }
-    
-    pid = waitpid(s->pid, &status, WNOHANG);
-    if (pid == s->pid) {
-        if (s->is_shell) {
-            snprintf(buf, sizeof(buf), "\nProcess shell finished\n");
-        } else {
-            time_t ti;
-            char *time_str;
-            
-            ti = time(NULL);
-            time_str = ctime(&ti);
-            if (WIFEXITED(status))
-                status = WEXITSTATUS(status);
-            else
-                status = -1;
-            if (status == 0) {
-                snprintf(buf, sizeof(buf), "\nCompilation finished at %s", 
-                         time_str);
-            } else {
-                snprintf(buf, sizeof(buf), "\nCompilation exited abnormally with code %d at %s", 
-                         status, time_str);
-            }
-        }
-        eb_write(b, b->total_size, buf, strlen(buf));
-        s->pid = -1;
-        /* remove shell input mode */
-        for(e = qs->first_window; e != NULL; e = e->next_window) {
-            if (e->b == b)
-                e->interactive = 0;
-        }
-        ret |= 1;
-    } else {
-        poll_add_pid(pd, s->pid);
-    }
-    return ret;
 }
 
 EditBuffer *new_shell_buffer(const char *name, 
@@ -581,7 +595,6 @@ EditBuffer *new_shell_buffer(const char *name,
     }
     b->priv_data = s;
     b->close = shell_close;
-    b->poll = shell_poll;
     eb_add_callback(b, eb_offset_callback, &s->cur_offset);
     s->b = b;
     s->pid = -1;
@@ -608,6 +621,9 @@ EditBuffer *new_shell_buffer(const char *name,
         eb_free(b);
         return NULL;
     }
+
+    set_read_handler(s->pty_fd, shell_read_cb, s);
+    set_pid_handler(s->pid, shell_pid_cb, s);
     return b;
 }
 
@@ -736,17 +752,8 @@ static char last_filename[1024];
 
 static void do_compile(EditState *e, const char *cmd)
 {
-    char buf[1024];
     char *argv[4];
     EditBuffer *b;
-
-    if (!cmd) {
-        if (edit_line(buf, sizeof(buf), cmd, 
-                      "Compile command: ", NULL, NULL) < 0)
-            return;
-    } else {
-        strcpy(buf, cmd);
-    }
 
     /* if the buffer already exists, kill it */
     b = eb_find("*compilation*");
@@ -762,7 +769,7 @@ static void do_compile(EditState *e, const char *cmd)
     /* create new buffer */
     argv[0] = "/bin/sh";
     argv[1] = "-c";
-    argv[2] = buf;
+    argv[2] = (char *)cmd;
     argv[3] = NULL;
     b = new_shell_buffer("*compilation*", "/bin/sh", argv, 0);
     if (!b)
@@ -881,7 +888,7 @@ static CmdDef shell_commands[] = {
 
 /* compilation commands */
 static CmdDef compile_commands[] = {
-    CMD1s( KEY_CTRLX(KEY_CTRL('e')), KEY_NONE, "compile", do_compile, NULL)
+    CMD( KEY_CTRLX(KEY_CTRL('e')), KEY_NONE, "compile\0s{Compile command: }", do_compile)
     CMD1( KEY_CTRLX(KEY_CTRL('p')), KEY_NONE, "previous-error", 
           do_compile_error, -1)
     CMD1( KEY_CTRLX(KEY_CTRL('n')), KEY_NONE, "next-error", 

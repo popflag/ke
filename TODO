@@ -1,16 +1,22 @@
 General TODO:
 ------------
-- wheel mode in CSS display.
-- shell segfault with C-o.
+- faster video handling (generalize invalidate region system)
+- check file permissions.
+- faster search
 - bufed segfault
 - improve speed of text renderer / improve truncate mode (merge some
   good parts with CSS renderer ?). Suppress CRC hack (not reliable).
+- set_input_method() and set_buffer_file_coding_system() in config
+  file.
 - add custom memory handling functions.
-- add C-x C-l | C-x C-u M-l M-u 
-- charset: add missing encoding functions
+- charset: add JIS missing encoding functions
+- display alternate cursor in non activate column in hex mode.
+- implement wheel mode in CSS display.
+- check console charset support (need to convert input?)
+- test Hebrew keymap support.
 
-C TODO:
-------
+C mode TODO:
+-----------
 - add TAGS support:
   * recursive search of QTAGS file.
   * C decl parser
@@ -18,8 +24,8 @@ C TODO:
   * global QTAGS file indexed with global includes
 - see if java/javascript/c++ is OK.
 
-HTML TODO:
----------
+HTML mode TODO:
+--------------
 
 - OPTIMIZE eb_nextc et al or always duplicate box content (big speed
   improvement).
@@ -52,4 +58,3 @@ Ideas
 - improve dired (file commands, nicer display)
 - rethink mode specific commands -> add inheritance for all commands ?
 - shorter command types handling (suppress ESxxx and use one type per arg)
-- change fonts from config file 

@@ -1,4 +1,4 @@
- /*
+/*
  * QEmacs, tiny but powerful multimode editor
  * Copyright (c) 2000, 2001, 2002 Fabrice Bellard.
  *
@@ -22,6 +22,13 @@
 #include <dlfcn.h>
 #endif
 
+/* each history list */
+typedef struct HistoryEntry {
+    struct HistoryEntry *next;
+    StringArray history;
+    char name[32];
+} HistoryEntry;
+
 static int (*__initcall_first)(void) __init_call = NULL;
 static void (*__exitcall_first)(void) __exit_call = NULL;
 
@@ -29,9 +36,13 @@ static int get_line_height(QEditScreen *screen, int style_index);
 void print_at_byte(QEditScreen *screen,
                    int x, int y, int width, int height,
                    const char *str, int style_index);
-static void do_cmd_set_mode(EditState *s, void *mode);
+static void do_cmd_set_mode(EditState *s, const char *name);
 void do_delete_window(EditState *s, int force);
 void do_end_macro(EditState *s);
+static void get_default_path(EditState *s, char *buf, int buf_size);
+static EditBuffer *predict_switch_to_buffer(EditState *s);
+static StringArray *get_history(const char *name);
+static void qe_key_process(int key);
 
 ModeSavedData *generic_mode_save_data(EditState *s);
 void generic_text_display(EditState *s);
@@ -39,11 +50,14 @@ static void display1(DisplayState *s);
 #ifndef CONFIG_TINY
 static void save_selection(void);
 #endif
+static CompletionFunc find_completion(const char *name);
 
 QEmacsState qe_state;
 static ModeDef *first_mode = NULL;
 static KeyDef *first_key = NULL;
 static CmdDef *first_cmd = NULL;
+static CompletionEntry *first_completion = NULL;
+static HistoryEntry *first_history = NULL;
 static QEditScreen global_screen;
 static int screen_width = 0;
 static int screen_height = 0;
@@ -54,8 +68,6 @@ void qe_register_mode(ModeDef *m)
 {
     ModeDef **p;
     CmdDef *table;
-    char buf[64], *q;
-    const char *r;
 
     /* record mode in mode list */
     p = &first_mode;
@@ -68,25 +80,33 @@ void qe_register_mode(ModeDef *m)
         m->display = generic_text_display;
     if (!m->mode_save_data)
         m->mode_save_data = generic_mode_save_data;
-
+    if (!m->data_type)
+        m->data_type = &raw_data_type;
+    if (!m->mode_line)
+        m->mode_line = text_mode_line;
+    
     /* add a new command to switch to that mode */
     if (!(m->mode_flags & MODEF_NOCMD)) {
+        char buf[64], *args, *name;
+        int size;
+
         table = malloc(sizeof(CmdDef) * 2);
         memset(table, 0, sizeof(CmdDef) * 2);
         table->key = KEY_NONE;
         table->alt_key = KEY_NONE;
+
         /* lower case convert for C mode */
-        q = buf;
-        r = m->name;
-        while (*r) {
-            *q++ = tolower(*r++);
-        }
-        *q = '\0';
-        strcat(buf, "-mode");
-        table->name = strdup(buf);
-        table->proto = CMD_ESp;
-        table->action.ESp = do_cmd_set_mode;
-        table->val = (long)m;
+        pstrcpy(buf, sizeof(buf) - 10, m->name);
+        css_strtolower(buf, sizeof(buf));
+        pstrcat(buf, sizeof(buf) - 10, "-mode");
+        args = buf + strlen(buf) + 1;
+        strcpy(args, "S"); /* constant string parameter */
+        size = strlen(args) + strlen(buf) + 2;
+        name = malloc(size);
+        memcpy(name, buf, size);
+        table->name = name;
+        table->action.func = (void*)do_cmd_set_mode;
+        table->val = strdup(m->name);
         qe_register_cmd_table(table, NULL);
     }
 }
@@ -257,29 +277,15 @@ void command_completion(StringArray *cs, const char *input)
     }
 }
 
-static StringArray command_history;
-
 #define MAX_KEYS 10
 
 void do_global_set_key(EditState *s, const char *keystr, const char *cmd_name)
 {
     int key, nb_keys;
-    char buf1[64];
-    char buf2[64];
     unsigned int keys[MAX_KEYS];
     const char *p;
     CmdDef *d;
 
-    if (keystr == NULL) {
-        if (edit_line(buf1, sizeof(buf1), NULL, "Set key globally: ", 
-                      NULL, NULL) <= 0)
-            return;
-        if (edit_line(buf2, sizeof(buf2), NULL, "command: ", 
-                      &command_history, command_completion) <= 0)
-            return;
-        keystr = buf1;
-        cmd_name = buf2;
-    }
     p = keystr;
     nb_keys = 0;
     for(;;) {
@@ -562,7 +568,83 @@ void do_fill_paragraph(EditState *s)
     }
 }
 
+/* upper / lower case functions (XXX: use generic unicode
+   function). Return next offset */
+static int eb_changecase(EditBuffer *b, int offset, int up)
+{
+    int offset1, ch, len;
+    char buf[MAX_CHAR_BYTES];
 
+    ch = eb_nextc(b, offset, &offset1);
+    if (ch < 128) {
+        if (up)
+            ch = toupper(ch);
+        else
+            ch = tolower(ch);
+    }
+    len = unicode_to_charset(buf, ch, b->charset);
+    if (len == (offset1 - offset)) {
+        eb_write(b, offset, buf, len);
+    } else {
+        eb_delete(b, offset, offset1 - offset);
+        eb_insert(b, offset, buf, len);
+    }
+    return offset + len;
+}
+
+void do_changecase_word(EditState *s, int up)
+{
+    int c;
+    
+    word_right(s, 1);
+    for(;;) {
+        if (s->offset >= s->b->total_size)
+            break;
+        c = eb_nextc(s->b, s->offset, NULL);
+        if (!isword(c))
+            break;
+        s->offset = eb_changecase(s->b, s->offset, up);
+    }
+}
+
+void do_changecase_region(EditState *s, int up)
+{
+    int offset;
+
+    /* WARNING: during case change, the region offsets can change, so
+       it is not so simple ! */
+    if (s->offset > s->b->mark) 
+        offset = s->b->mark;
+    else
+        offset = s->offset;
+    for(;;) {
+        if (s->offset > s->b->mark) {
+            if (offset >= s->offset)
+                break;
+        } else {
+            if (offset >= s->b->mark)
+                break;
+        }
+        offset = eb_changecase(s->b, offset, up);
+    }
+}
+
+void do_delete_word(EditState *s, int dir)
+{
+    int start = s->offset;
+    int end;
+
+    if (s->b->flags & BF_READONLY)
+        return;
+
+    if (s->mode->move_word_left_right)
+        s->mode->move_word_left_right(s, dir);
+    end = s->offset;
+    if (start < end)
+      eb_delete(s->b, start, end-start);
+    else
+      eb_delete(s->b, end, start-end);
+}
 
 void do_delete_char(EditState *s)
 {
@@ -601,7 +683,7 @@ typedef struct {
 
 int cursor_func(DisplayState *ds,
                 int offset1, int offset2, int line_num,
-                int x, int y, int w, int h)
+                int x, int y, int w, int h, int hex_mode)
 {
     CursorContext *m = ds->cursor_opaque;
 
@@ -646,7 +728,7 @@ typedef struct {
 /* called each time the cursor could be displayed */
 static int down_cursor_func(DisplayState *ds,
                             int offset1, int offset2, int line_num,
-                            int x, int y, int w, int h)
+                            int x, int y, int w, int h, int hex_mode)
 {
     int d;
     MoveContext *m = ds->cursor_opaque;
@@ -738,7 +820,7 @@ typedef struct {
 /* called each time the cursor could be displayed */
 static int scroll_cursor_func(DisplayState *ds,
                               int offset1, int offset2, int line_num,
-                              int x, int y, int w, int h)
+                              int x, int y, int w, int h, int hex_mode)
 {
     ScrollContext *m = ds->cursor_opaque;
     int y1;
@@ -860,7 +942,7 @@ typedef struct {
 
 static int left_right_cursor_func(DisplayState *ds,
                                   int offset1, int offset2, int line_num,
-                                  int x, int y, int w, int h)
+                                  int x, int y, int w, int h, int hex_mode)
 {
     int d;
     LeftRightMoveContext *m = ds->cursor_opaque;
@@ -952,6 +1034,7 @@ typedef struct {
     int dy_min;
     int dx_min;
     int offset_found;
+    int hex_mode;
 } MouseGotoContext;
 
 /* distance from x to segment [x1,x2-1] */
@@ -969,7 +1052,7 @@ static int seg_dist(int x, int x1, int x2)
    then colunm */
 static int mouse_goto_func(DisplayState *ds,
                            int offset1, int offset2, int line_num,
-                           int x, int y, int w, int h)
+                           int x, int y, int w, int h, int hex_mode)
 {
     MouseGotoContext *m = ds->cursor_opaque;
     int dy, dx;
@@ -984,6 +1067,7 @@ static int mouse_goto_func(DisplayState *ds,
         if (dx < m->dx_min) {
             m->dx_min = dx;
             m->offset_found = offset1;
+            m->hex_mode = hex_mode;
             /* fast exit test */
             if (dy == 0 && dx == 0)
                 return -1;
@@ -992,7 +1076,8 @@ static int mouse_goto_func(DisplayState *ds,
     return 0;
 }
 
-/* go to left or right in visual order */
+/* go to left or right in visual order. In hex mode, a side effect is
+   to select the right column. */
 void text_mouse_goto(EditState *s, int x, int y)
 {
     QEmacsState *qs = s->qe_state;
@@ -1004,13 +1089,17 @@ void text_mouse_goto(EditState *s, int x, int y)
     m->xd = x;
     m->yd = y;
     m->offset_found = s->offset; /* fail safe */
-
+    m->hex_mode = s->hex_mode;
+    
     display_init(ds, s, DISP_CURSOR_SCREEN);
+    ds->hex_mode = -1; /* we select both hex chars and normal chars */
     ds->cursor_opaque = m;
     ds->cursor_func = mouse_goto_func;
     display1(ds);
 
     s->offset = m->offset_found;
+    s->hex_mode = m->hex_mode;
+
     /* activate window (need more ideas for popups) */
     if (!(s->flags & WF_POPUP))
         qs->active_window = s;
@@ -1034,7 +1123,7 @@ void do_char(EditState *s, int key)
 void text_write_char(EditState *s, int key)
 {
     int cur_ch, len, cur_len, offset1, ret, insert;
-    char buf[10];
+    char buf[MAX_CHAR_BYTES];
 
     cur_ch = eb_nextc(s->b, s->offset, &offset1);
     cur_len = offset1 - s->offset;
@@ -1104,13 +1193,27 @@ void text_write_char(EditState *s, int key)
     }
 }
 
+/* XXX: may be better to move it into qe_key_process() */
+static void quote_grab_key(void *opaque, int key)
+{
+    QEmacsState *qs = &qe_state;
+    EditState *s;
+
+    s = qs->active_window;
+    if (!s)
+        return;
+    if (!KEY_SPECIAL(key) ||
+        (key >= 0 && key <= 31)) {
+        do_char(s, key);
+        edit_display(qs);
+        dpy_flush(&global_screen);
+    }
+    qe_ungrab_keys();
+}
+
 void do_quote(EditState *s)
 {
-    int ch;
-
-    ch = get_key(s->screen);
-    if (ch >= 0)
-        do_char(s, ch);
+    qe_grab_keys(quote_grab_key, NULL);
 }
 
 void do_insert(EditState *s)
@@ -1123,7 +1226,7 @@ void do_tab(EditState *s)
     do_char(s, 9);
 }
 
-void do_return(EditState *s)
+void do_open_line(EditState *s)
 {
     u8 ch;
 
@@ -1132,13 +1235,17 @@ void do_return(EditState *s)
 
     ch = '\n';
     eb_insert(s->b, s->offset, &ch, 1);
+}
+
+void do_return(EditState *s)
+{
+    do_open_line(s);
     s->offset++;
 }
 
 void do_break(EditState *s)
 {
-    if (s->minibuf)
-        qe_state.abort = 2;
+    /* well, currently nothing needs to be aborted in global context */
 }
 
 /* block functions */
@@ -1245,11 +1352,53 @@ void do_exchange_point_and_mark(EditState *s)
     s->offset = tmp;
 }
 
-void do_set_mode(EditState *s, ModeDef *m, ModeSavedData *saved_data)
+static int reload_buffer(EditState *s, EditBuffer *b, FILE *f1)
 {
-    int size;
+    FILE *f;
+    int ret, saved;
+
+    /* if no file associated, cannot do anything */
+    if (b->filename[0] == '\0')
+        return 0;
+
+    if (!f1) {
+        f = fopen(b->filename, "r");
+        if (!f)
+            goto fail;
+    } else {
+        f = f1;
+    }
+    saved = b->save_log;
+    b->save_log = 0;
+    ret = b->data_type->buffer_load(b, f);
+    b->modified = 0;
+    b->save_log = saved;
+    if (!f1)
+        fclose(f);
+    if (ret < 0) {
+    fail:
+        if (!f1) {
+            put_status(s, "Could not load '%s'", b->filename);
+        } else {
+            put_status(s, "Error while reloading '%s'", b->filename);
+        }
+        return -1;
+    } else {
+        return 0;
+    }
+}
+
+
+static void do_set_mode_file(EditState *s, ModeDef *m, 
+                             ModeSavedData *saved_data, FILE *f1)
+{
+    int size, data_count;
     int saved_data_allocated = 0;
-    
+    EditState *e;
+    EditBuffer *b;
+
+    b = s->b;
+
     /* if a mode is already defined, try to close it */
     if (s->mode) {
         /* save mode data if necessary */
@@ -1262,11 +1411,56 @@ void do_set_mode(EditState *s, ModeDef *m, ModeSavedData *saved_data)
         free(s->mode_data);
         s->mode_data = NULL;
         s->mode = NULL;
+
+        /* try to remove the raw or mode specific data if it is no
+           longer used. */
+        data_count = 0;
+        for(e = qe_state.first_window; e != NULL; e = e->next_window) {
+            if (e != s && e->b == b) {
+                if (e->mode->data_type != &raw_data_type)
+                    data_count++;
+            }
+        }
+        /* we try to remove mode specific data if it is redundant with
+           the buffer raw data */
+        if (data_count == 0 && !b->modified) {
+            /* close mode specific buffer representation because it is
+               always redundant if it was not modified */
+            if (b->data_type != &raw_data_type) {
+                b->data_type->buffer_close(b);
+                b->data = NULL;
+                b->data_type = &raw_data_type;
+            }
+        }
     }
     /* if a new mode is wanted, open it */
     if (m) {
         size = m->instance_size;
         s->mode_data = NULL;
+        if (m->data_type != &raw_data_type) {
+            /* if a non raw data type is requested, we see if we can use it */
+            if (b->data_type == &raw_data_type) {
+                /* non raw data type: we must call a mode specific
+                   load method */
+                b->data_type = m->data_type;
+                if (reload_buffer(s, b, f1) < 0) {
+                    /* error: reset to text mode */
+                    m = &text_mode;
+                    b->data_type = &raw_data_type;
+                }
+            } else if (b->data_type != m->data_type) {
+                /* non raw data type requested, but the the buffer has
+                   a different type: we cannot switch mode, so we fall
+                   back to text */
+                m = &text_mode;
+            } else {
+                /* same data type: nothing more to do */
+            }
+        } else {
+            /* if raw data and nothing loaded, we try to load */
+            if (b->total_size == 0 && !b->modified)
+                reload_buffer(s, b, f1);
+        }
         if (size > 0) {
             s->mode_data = malloc(size);
             /* safe fall back: use text mode */
@@ -1276,6 +1470,8 @@ void do_set_mode(EditState *s, ModeDef *m, ModeSavedData *saved_data)
                 memset(s->mode_data, 0, size);
         }
         s->mode = m;
+        
+           /* init mode */
         m->mode_init(s, saved_data);
         /* modify offset_top so that its value is correct */
         if (s->mode->text_backward_offset)
@@ -1285,10 +1481,18 @@ void do_set_mode(EditState *s, ModeDef *m, ModeSavedData *saved_data)
         free(saved_data);
 }
 
-static void do_cmd_set_mode(EditState *s, void *mode)
+void do_set_mode(EditState *s, ModeDef *m, ModeSavedData *saved_data)
 {
-    ModeDef *m = mode;
-    do_set_mode(s, m, NULL);
+    do_set_mode_file(s, m, saved_data, NULL);
+}
+
+static void do_cmd_set_mode(EditState *s, const char *name)
+{
+    ModeDef *m;
+
+    m = find_mode(name);
+    if (m)
+        do_set_mode(s, m, NULL);
 }
 
 void charset_completion(StringArray *cs, const char *charset_str)
@@ -1305,16 +1509,11 @@ void charset_completion(StringArray *cs, const char *charset_str)
 
 QECharset *read_charset(EditState *s, const char *charset_str)
 {
-    char buf[128];
     QECharset *charset;
     
-    if (edit_line(buf, sizeof(buf), NULL, 
-                  "Charset: ", NULL, charset_completion) <= 0) 
-        return NULL;
-
-    charset = find_charset(buf);
+    charset = find_charset(charset_str);
     if (!charset) {
-        put_status(s, "Unknown charset '%s'", buf);
+        put_status(s, "Unknown charset '%s'", charset_str);
         return NULL;
     }
     return charset;
@@ -1389,14 +1588,6 @@ void do_word_wrap(EditState *s)
 
 void do_goto_line(EditState *s, int line)
 {
-    char buf[64];
-    
-    if (line == NO_ARG) {
-        if (edit_line(buf, sizeof(buf), NULL, "Goto line: ", NULL, NULL) <= 0)
-            return;
-        line = strtol(buf, NULL, 0);
-    }
-    
     if (line < 1)
         return;
     s->offset = eb_goto_pos(s->b, line - 1, 0);
@@ -1404,13 +1595,8 @@ void do_goto_line(EditState *s, int line)
 
 void do_goto_char(EditState *s, int pos)
 {
-    char buf[64];
-    
-    if (pos == NO_ARG) {
-        if (edit_line(buf, sizeof(buf), NULL, "Goto char: ", NULL, NULL) <= 0)
-            return;
-        pos = strtol(buf, NULL, 0);
-    }
+    if (pos < 0)
+        return;
     s->offset = eb_goto_char(s->b, pos);
 }
 
@@ -1418,63 +1604,84 @@ void do_quit(EditState *s);
 void do_load(EditState *s, const char *filename);
 void do_switch_to_buffer(EditState *s, const char *bufname);
 void do_break(EditState *s);
-void do_insert_file(EditState *s);
+void do_insert_file(EditState *s, const char *filename);
 void do_save(EditState *s, int save_as);
 void do_isearch(EditState *s, int dir);
 void do_refresh(EditState *s);
 
+/* compute string for the first part of the mode line (flags,
+   filename, modename) */
+void basic_mode_line(EditState *s, char *buf, int buf_size, int c1)
+{
+    int mod, state;
+    char *q;
+
+    q = buf;
+    mod = s->b->modified ? '*' : '-';
+    if (s->b->flags & BF_LOADING)
+        state = 'L';
+    else if (s->b->flags & BF_SAVING)
+            state = 'S';
+    else if (s->busy)
+        state = 'B';
+    else
+        state = '-';
+    q += sprintf(q, "%c%c:%c%c  %-20s  (%s", 
+                     c1,
+                 state,
+                 s->b->flags & BF_READONLY ? '%' : mod,
+                 mod,
+                 s->b->name,
+                 s->mode->name);
+    if (!s->insert)
+        q += sprintf(q, " Ovwrt");
+    if (s->interactive)
+        q += sprintf(q, " Interactive");
+    q += sprintf(q, ")--");
+}
+
+void text_mode_line(EditState *s, char *buf, int buf_size)
+{
+    int line_num, col_num, wrap_mode;
+    int percent;
+    char *q;
+
+    wrap_mode = '-';
+    if (!s->hex_mode) {
+        if (s->wrap == WRAP_TRUNCATE)
+            wrap_mode = 'T';
+        else if (s->wrap == WRAP_WORD)
+            wrap_mode = 'W';
+    }
+    basic_mode_line(s, buf, buf_size, wrap_mode);
+    q = buf + strlen(buf);
+
+    eb_get_pos(s->b, &line_num, &col_num, s->offset);
+    q += sprintf(q, "L%d--C%d--%s", 
+                 line_num + 1, col_num, s->b->charset->name);
+    if (s->bidir) {
+        q += sprintf(q, "--%s", s->cur_rtl ? "RTL" : "LTR");
+    }
+    if (s->input_method) {
+        q += sprintf(q, "--%s", s->input_method->name);
+    }
+#if 0
+    q += sprintf(q, "--[%d,%d]-[%d]", s->x_disp[0], s->x_disp[1], s->y_disp);
+#endif
+    percent = 0;
+    if (s->b->total_size > 0)
+        percent = (s->offset * 100) / s->b->total_size;
+    q += sprintf(q, "--%d%%", percent);
+    *q = '\0';
+}
+
+
 void display_mode_line(EditState *s)
 {
-    int percent, mod;
-    char buf[256], *q;
-    int line_num, col_num, wrap_mode;
+    char buf[512];
 
     if (s->flags & WF_MODELINE) {
-        percent = 0;
-        if (s->b->total_size > 0)
-            percent = (s->offset * 100) / s->b->total_size;
-        
-        q = buf;
-        wrap_mode = '-';
-        if (!s->hex_mode) {
-            if (s->wrap == WRAP_TRUNCATE)
-                wrap_mode = 'T';
-            else if (s->wrap == WRAP_WORD)
-                wrap_mode = 'W';
-        }
-        mod = s->b->modified ? '*' : '-';
-        q += sprintf(q, "%c-:%c%c  %-20s  (%s", 
-                     wrap_mode,
-                     s->b->flags & BF_READONLY ? '%' : mod,
-                     mod,
-                     s->b->name,
-                     s->mode->name);
-        if (!s->insert)
-            q += sprintf(q, " Ovwrt");
-        if (s->interactive)
-            q += sprintf(q, " Interactive");
-        if (s->busy)
-            q += sprintf(q, " Busy");
-        q += sprintf(q, ")--");
-        if (!s->hex_mode) {
-            eb_get_pos(s->b, &line_num, &col_num, s->offset);
-            q += sprintf(q, "L%d--C%d--%s", 
-                         line_num + 1, col_num, s->b->charset->name);
-            if (s->bidir) {
-                q += sprintf(q, "--%s", s->cur_rtl ? "RTL" : "LTR");
-            }
-            if (s->input_method) {
-                q += sprintf(q, "--%s", s->input_method->name);
-            }
-#if 0
-            q += sprintf(q, "--[%d,%d]-[%d]", s->x_disp[0], s->x_disp[1], s->y_disp);
-#endif
-        } else {
-            q += sprintf(q, "0x%x", 
-                         s->offset);
-        }
-        q += sprintf(q, "--%d%%", percent);
-        *q = '\0';
+        s->mode->mode_line(s, buf, sizeof(buf));
         if (strcmp(buf, s->modeline_shadow) != 0) {
             print_at_byte(s->screen,
                           s->xleft, 
@@ -1545,8 +1752,6 @@ QEStyleDef *find_style(const char *name)
     return NULL;
 }
 
-static StringArray style_history;
-
 void style_completion(StringArray *cs, const char *input)
 {
     QEStyleDef *style;
@@ -1560,48 +1765,24 @@ void style_completion(StringArray *cs, const char *input)
     }
 }
 
-QEStyleDef *read_style(const char *stylestr)
-{
-    char buf[64];
-
-    if (stylestr == NULL) {
-        if (edit_line(buf, sizeof(buf), NULL, "Style: ", 
-                      &style_history, style_completion) <= 0)
-        return NULL;
-        stylestr = buf;
-    }
-    return find_style(stylestr);
-}
-
 /* Note: we use the same syntax as CSS styles to ease merging */
 void do_set_style(EditState *e, const char *stylestr, 
                   const char *propstr, const char *value)
 {
     QEStyleDef *style;
-    char buf1[128];
-    char buf2[128];
     int v, prop_index;
 
-    style = read_style(stylestr);
-    if (!style)
+    style = find_style(stylestr);
+    if (!style) {
+        put_status(e, "Unknown style '%s'", stylestr);
         return;
-    if (propstr == NULL) {
-        if (edit_line(buf1, sizeof(buf1), NULL, "CSS Property Name: ", 
-                      NULL, NULL) <= 0)
-            return;
-        propstr = buf1;
     }
+
     prop_index = css_get_enum(propstr, 
                               "color,background-color,font-family,font-style,font-weight,font-size,text-decoration");
     if (prop_index < 0) {
         put_status(e, "Unknown property");
         return;
-    }
-    if (value == NULL) {
-        if (edit_line(buf2, sizeof(buf2), NULL, "CSS Property Value: ", 
-                      NULL, NULL) <= 0)
-            return;
-        value = buf2;
     }
     switch(prop_index) {
     case 0:
@@ -1693,6 +1874,8 @@ void display_init(DisplayState *s, EditState *e, enum DisplayType do_disp)
     s->tab_width = glyph_width(e->screen, font, ' ') * e->tab_size;
     s->width = e->width - s->eol_width;
     s->height = e->height;
+    s->hex_mode = e->hex_mode;
+    s->cur_hex_mode = 0;
     s->y = e->y_disp;
     s->line_num = 0;
     s->eol_reached = 0;
@@ -1913,7 +2096,7 @@ static void flush_line(DisplayState *s,
         if (offset1 >= 0 && offset2 >= 0 && 
             s->base == DIR_RTL && 
             s->cursor_func(s, offset1, offset2, s->line_num,
-                           x, s->y, -s->eol_width, line_height)) {
+                           x, s->y, -s->eol_width, line_height, e->hex_mode)) {
             s->eod = 1;
         }
 
@@ -1924,19 +2107,25 @@ static void flush_line(DisplayState *s,
 
             j = frag->line_index;
             for(k=0;k<frag->len;k++) {
+                int hex_mode;
                 offset1 = s->line_offsets[j][0];
                 offset2 = s->line_offsets[j][1];
+                hex_mode = s->line_hex_mode[j];
                 w = s->line_char_widths[j];
-                if (s->base == DIR_RTL) {
-                    if (offset1 >= 0 && offset2 >= 0 &&
-                        s->cursor_func(s, offset1, offset2, s->line_num,
-                                       x + w, s->y, -w, line_height))
-                        s->eod = 1;
-                } else {
-                    if (offset1 >= 0 && offset2 >= 0 &&
-                        s->cursor_func(s, offset1, offset2, s->line_num,
-                                       x, s->y, w, line_height))
-                        s->eod = 1;
+                if (hex_mode == s->hex_mode || s->hex_mode == -1) {
+                    if (s->base == DIR_RTL) {
+                        if (offset1 >= 0 && offset2 >= 0 &&
+                            s->cursor_func(s, offset1, offset2, s->line_num,
+                                           x + w, s->y, -w, line_height, 
+                                           hex_mode))
+                            s->eod = 1;
+                    } else {
+                        if (offset1 >= 0 && offset2 >= 0 &&
+                            s->cursor_func(s, offset1, offset2, s->line_num,
+                                           x, s->y, w, line_height,
+                                           hex_mode))
+                            s->eod = 1;
+                    }
                 }
                 x += w;
                 j++;
@@ -1946,7 +2135,7 @@ static void flush_line(DisplayState *s,
         if (offset1 >= 0 && offset2 >= 0 && 
             s->base == DIR_LTR && 
             s->cursor_func(s, offset1, offset2, s->line_num,
-                           x, s->y, s->eol_width, line_height)) {
+                           x, s->y, s->eol_width, line_height, e->hex_mode)) {
             s->eod = 1;
         }
     }
@@ -2014,6 +2203,7 @@ static void flush_fragment(DisplayState *s)
         j = s->line_index + char_to_glyph_pos[i];
         offset1 = s->fragment_offsets[i][0];
         offset2 = s->fragment_offsets[i][1];
+        s->line_hex_mode[j] = s->fragment_hex_mode[i];
         /* we suppose the the chars are contiguous */
         if (s->line_offsets[j][0] == -1 ||
             s->line_offsets[j][0] > offset1)
@@ -2161,7 +2351,12 @@ int display_char_bidir(DisplayState *s, int offset1, int offset2,
             (offset1 >= mark && offset1 < offset))
             style |= QE_STYLE_SEL;
     }
-
+    /* special patch for selection in hex mode */
+    if (offset1 == offset2) {
+        offset1 = -1;
+        offset2 = -1;
+    }
+    
     ch = ch & ~STYLE_MASK;
     space = (ch == ' ');
     istab = (ch == '\t');
@@ -2181,6 +2376,7 @@ int display_char_bidir(DisplayState *s, int offset1, int offset2,
     s->fragment_chars[s->fragment_index] = ch;
     s->fragment_offsets[s->fragment_index][0] = offset1;
     s->fragment_offsets[s->fragment_index][1] = offset2;
+    s->fragment_hex_mode[s->fragment_index] = s->cur_hex_mode;
     s->fragment_index++;
     
     s->last_space = space;
@@ -2198,19 +2394,22 @@ void display_printhex(DisplayState *s, int offset1, int offset2,
 {
     unsigned int i, v;
     EditState *e = s->edit_state;
-
+    
+    s->cur_hex_mode = 1;
     for(i=0;i<n;i++) {
         v = (h >> ((n - i - 1) * 4)) & 0xf;
         if (v >= 10)
             v += 'a' - 10;
         else
             v += '0';
-        if (e->hex_mode && e->hex_nibble == i) {
+        /* XXX: simplistic */
+        if (e->hex_nibble == i) {
             display_char(s, offset1, offset2, v);
         } else {
-            display_char(s, -1, -1, v);
+            display_char(s, offset1, offset1, v);
         }
     }
+    s->cur_hex_mode = 0;
 }
 
 void display_printf(DisplayState *ds, int offset1, int offset2,
@@ -2687,76 +2886,310 @@ void generic_text_display(EditState *s)
 #endif
 }
 
+enum CmdArgType {
+    CMD_ARG_INT = 0,
+    CMD_ARG_INTVAL,
+    CMD_ARG_STRING,
+    CMD_ARG_STRINGVAL,
+    CMD_ARG_WINDOW,
+};
+
+#define MAX_CMD_ARGS 5
+
+/* XXX: potentially non portable on weird architectures */
+void call_func(void *func, int nb_args, void **args, 
+               unsigned char *args_type)
+{
+    switch(nb_args) {
+    case 0:
+        ((void (*)())func)();
+        break;
+    case 1:
+        ((void (*)())func)(args[0]);
+        break;
+    case 2:
+        ((void (*)())func)(args[0], args[1]);
+        break;
+    case 3:
+        ((void (*)())func)(args[0], args[1], args[2]);
+        break;
+    case 4:
+        ((void (*)())func)(args[0], args[1], args[2], args[3]);
+        break;
+    case 5:
+        ((void (*)())func)(args[0], args[1], args[2], args[3], args[4]);
+        break;
+    default:
+        return;
+    }
+}
+
+static void get_param(const char **pp, char *param, int param_size, int osep, int sep)
+{
+    const char *p;
+    char *q;
+
+    param_size--;
+    p = *pp;
+    if (*p == osep) {
+        p++;
+        if (param) {
+            q = param;
+            while (*p != sep && *p != '\0') {
+                if ((q - param) < param_size)
+                    *q++ = *p;
+                p++;
+            }
+            *q = '\0';
+        } else {
+            while (*p != sep && *p != '\0')
+                p++;
+        }
+        if (*p == sep)
+            p++;
+    } else {
+        if (param)
+            param[0] = '\0';
+    }
+    *pp = p;
+}
+
+/* return -1 if error, 0 if no more args, 1 if one arg parsed */
+static int parse_arg(const char **pp, unsigned char *argtype, 
+                     char *prompt, int prompt_size,
+                     char *completion, int completion_size,
+                     char *history, int history_size)
+{
+    int type;
+    const char *p;
+
+    p = *pp;
+    type = *p;
+    if (type == '\0')
+        return 0;
+    p++;
+    get_param(&p, prompt, prompt_size, '{', '}');
+    get_param(&p, completion, completion_size, '[', ']');
+    get_param(&p, history, history_size, '|', '|');
+    switch(type) {
+    case 'v':
+        *argtype = CMD_ARG_INTVAL;
+        break;
+    case 'i':
+        *argtype = CMD_ARG_INT;
+        break;
+    case 's':
+        *argtype = CMD_ARG_STRING;
+        break;
+    case 'S':
+        *argtype = CMD_ARG_STRINGVAL;
+        break;
+    default:
+        return -1;
+    }
+    *pp = p;
+    return 1;
+}
+
+typedef struct ExecCmdState {
+    EditState *s;
+    CmdDef *d;
+    int nb_args;
+    int argval;
+    const char *ptype;
+    void *args[MAX_CMD_ARGS];
+    unsigned char args_type[MAX_CMD_ARGS];
+    char default_input[512]; /* default input if none given */
+} ExecCmdState;
+
+static void arg_edit_cb(void *opaque, char *str);
+static void parse_args(ExecCmdState *es);
+static void free_cmd(ExecCmdState *es);
+
 void exec_command(EditState *s, CmdDef *d, int argval)
 {
-    int n;
+    ExecCmdState *es;
+    
+    es = malloc(sizeof(ExecCmdState));
+    if (!es)
+        return;
 
-    /* argval is handled as repetition count is not taken as argument */
-    if (argval != NO_ARG && argval > 1) {
-        n = argval;
+    es->s = s;
+    es->d = d;
+    es->argval= argval;
+    es->nb_args = 0;
+
+    /* first argument is always the window */
+    es->args[es->nb_args] = (void *)s;
+    es->args_type[es->nb_args] = CMD_ARG_WINDOW;
+    es->nb_args++;
+    es->ptype = d->name + strlen(d->name) + 1;
+
+    parse_args(es);
+}
+
+/* parse as much arguments as possible. ask value to user if possible */
+static void parse_args(ExecCmdState *es)
+{
+    EditState *s = es->s;
+    CmdDef *d = es->d;
+    char prompt[256];
+    char completion_name[64];
+    char history[32];
+    unsigned char arg_type;
+    int ret, rep_count, no_arg;
+
+    for(;;) {
+        ret = parse_arg(&es->ptype, &arg_type, 
+                        prompt, sizeof(prompt),
+                        completion_name, sizeof(completion_name),
+                        history, sizeof(history));
+        if (ret < 0)
+            goto fail;
+        if (ret == 0)
+            break;
+        if (es->nb_args >= MAX_CMD_ARGS)
+            goto fail;
+        es->args_type[es->nb_args] = arg_type;
+        no_arg = 0;
+        switch(arg_type) {
+        case CMD_ARG_INTVAL:
+        case CMD_ARG_STRINGVAL:
+            es->args[es->nb_args] = (void *)d->val;
+            break;
+        case CMD_ARG_INT:
+            if (es->argval != NO_ARG) {
+                es->args[es->nb_args] = (void *)es->argval;
+                es->argval = NO_ARG;
+            } else {
+                es->args[es->nb_args] = (void *)NO_ARG;
+                no_arg = 1;
+            }
+            break;
+        case CMD_ARG_STRING:
+            es->args[es->nb_args] = (void *)NULL;
+            no_arg = 1;
+            break;
+        }
+        es->nb_args++;
+        /* if no argument specified, try to ask it to the user */
+        if (no_arg && prompt[0] != '\0') {
+            char def_input[1024];
+
+            /* XXX: currently, default input is handled non generically */
+            def_input[0] = '\0';
+            es->default_input[0] = '\0';
+            if (!strcmp(completion_name, "file")) {
+                get_default_path(s, def_input, sizeof(def_input));
+            } else if (!strcmp(completion_name, "buffer")) {
+                EditBuffer *b;
+                if (d->action.func == (void *)do_switch_to_buffer)
+                    b = predict_switch_to_buffer(s);
+                else
+                    b = s->b;
+                pstrcpy(es->default_input, sizeof(es->default_input), b->name);
+            }
+            if (es->default_input[0] != '\0') {
+                pstrcat(prompt, sizeof(prompt), "(default ");
+                pstrcat(prompt, sizeof(prompt), es->default_input);
+                pstrcat(prompt, sizeof(prompt), ") ");
+            }
+            minibuffer_edit(def_input, prompt, 
+                            get_history(history), 
+                            find_completion(completion_name),
+                            arg_edit_cb, es);
+            return;
+        }
+    }
+
+    /* all arguments are parsed : we can now execute the command */
+    /* argval is handled as repetition count if not taken as argument */
+    if (es->argval != NO_ARG && es->argval > 1) {
+        rep_count = es->argval;
     } else {
-        n = 1;
+        rep_count = 1;
     }
     
     do {
         /* special case for hex mode */
-        if (d->action.ESv != do_char) {
+        if (d->action.func != (void *)do_char) {
             s->hex_nibble = 0;
             /* special case for character composing */
-            if (d->action.ES != do_backspace)
+            if (d->action.func != (void *)do_backspace)
                 s->compose_len = 0;
         }
 #ifndef CONFIG_TINY
         save_selection();
 #endif
+        call_func(d->action.func, es->nb_args, es->args, es->args_type);
+    } while (--rep_count > 0);
 
-        switch(d->proto) {
-        case CMD_ES:
-            d->action.ES(s);
-            break;
-        case CMD_ESv:
-            d->action.ESv(s, d->val);
-            break;
-        case CMD_ESp:
-            d->action.ESp(s, (void *)d->val);
-            break;
-        case CMD_ESs:
-            d->action.ESs(s, (const char *)d->val);
-            break;
-        case CMD_ESi:
-            d->action.ESi(s, argval);
-            goto no_loop;
-        case CMD_ESss:
-            d->action.ESss(s, NULL, NULL);
-            break;
-        case CMD_ESsi:
-            d->action.ESsi(s, NULL, NO_ARG);
-            break;
-        case CMD_ESii:
-            d->action.ESii(s, NO_ARG, NO_ARG);
-            break;
-        case CMD_ESsss:
-            d->action.ESsss(s, NULL, NULL, NULL);
-            break;
-        }
-    } while (--n > 0);
- no_loop:
-    s->qe_state->last_cmd_func = d->action.ES;
+    qe_state.last_cmd_func = d->action.func;
+ fail:
+    free_cmd(es);
 }
 
-void do_execute_command(EditState *s, int argval)
+static void free_cmd(ExecCmdState *es)
 {
-    char buf[64];
+    int i;
+    
+    /* free allocated parameters */
+    for(i = 0;i < es->nb_args; i++) {
+        switch(es->args_type[i]) {
+        case CMD_ARG_STRING:
+            free(es->args[i]);
+            break;
+        }
+    }
+    free(es);
+}
+
+/* when the argument has been typed by the user, this callback is
+   called */
+static void arg_edit_cb(void *opaque, char *str)
+{
+    ExecCmdState *es = opaque;
+    int index, val;
+    char *p;
+
+    if (!str) {
+        /* command aborted */
+    fail:
+        free(str);
+        free_cmd(es);
+        return;
+    }
+    index = es->nb_args - 1;
+    switch(es->args_type[index]) {
+    case CMD_ARG_INT:
+        val = strtol(str, &p, 0);
+        if (*p != '\0') {
+            put_status(NULL, "Invalid Number");
+            goto fail;
+        }
+        es->args[index] = (void *)val;
+        break;
+    case CMD_ARG_STRING:
+        if (str[0] == '\0' && es->default_input[0] != '\0') {
+            free(str);
+            str = strdup(es->default_input);
+        }
+        es->args[index] = (void *)str; /* will be freed at the of the command */
+        break;
+    }
+    /* now we can parse the following arguments */
+    parse_args(es);
+}
+
+void do_execute_command(EditState *s, const char *cmd, int argval)
+{
     CmdDef *d;
 
-    if (edit_line(buf, sizeof(buf), NULL, "Command: ", &command_history, 
-                  command_completion) > 0) {
-        d = qe_find_cmd(buf);
-        if (!d) {
-            put_status(s, "No match");
-        } else {
-            exec_command(s, d, argval);
-        }
+    d = qe_find_cmd(cmd);
+    if (!d) {
+        put_status(s, "No match");
+    } else {
+        exec_command(s, d, argval);
     }
 }
 
@@ -2804,7 +3237,7 @@ void edit_display(QEmacsState *qs)
 
 void do_universal_argument(EditState *s)
 {
-    /* nothing is done there (see edit_loop()) */
+    /* nothing is done there (see qe_key_process()) */
 }
 
 static const char *keys_to_str(char *buf, int buf_size, 
@@ -2823,145 +3256,272 @@ static const char *keys_to_str(char *buf, int buf_size,
     return buf;
 }
 
-/* if describe_key is true, then show key pressed for describe key
-   briefly command */
-static int edit_loop1(QEmacsState *qs, int describe_key)
+/* macros */
+
+void do_start_macro(EditState *s)
 {
-    EditState *s;
-    int key, nb_keys, len, ret;
+    QEmacsState *qs = s->qe_state;
+
+    if (qs->defining_macro) {
+        qs->defining_macro = 0;
+        put_status(s, "Already defining kbd macro");
+        return;
+    }
+    qs->defining_macro = 1;
+    free(qs->macro_keys);
+    qs->macro_keys = NULL;
+    qs->nb_macro_keys = 0;
+    qs->macro_keys_size = 0;
+    put_status(s, "Defining kbd macro...");
+}
+
+void do_end_macro(EditState *s)
+{
+    QEmacsState *qs = s->qe_state;
+
+    /* if called inside a macro, it is last recorded keys, so ignore
+       it */
+    if (qs->macro_key_index != -1)
+        return;
+
+    if (!qs->defining_macro) {
+        put_status(s, "Not defining kbd macro");
+        return;
+    }
+    qs->defining_macro = 0;
+    put_status(s, "Keyboard macro defined");
+}
+
+static void do_call_macro_bh(void *opaque)
+{
+    QEmacsState *qs = &qe_state;
+    int key;
+
+    /* XXX: what to do if asynchronous commands ? Command completion
+       should be wait */
+    for(qs->macro_key_index = 0; 
+        qs->macro_key_index < qs->nb_macro_keys;
+        qs->macro_key_index++) {
+        key = qs->macro_keys[qs->macro_key_index];
+        qe_key_process(key);
+    }
+    qs->macro_key_index = -1;
+}
+
+void do_call_macro(EditState *s)
+{
+    QEmacsState *qs = s->qe_state;
+
+    if (qs->defining_macro) {
+        qs->defining_macro = 0;
+        put_status(s, "Can't execute macro while defining one");
+        return;
+    }
+
+    if (qs->nb_macro_keys > 0) {
+        register_bottom_half(do_call_macro_bh, NULL);
+    }
+}
+
+#define MACRO_KEY_INCR 64
+
+static void macro_add_key(int key)
+{
+    QEmacsState *qs = &qe_state;
+    unsigned short *keys;
+    int new_size;
+
+    if (qs->nb_macro_keys >= qs->macro_keys_size) {
+        new_size = qs->macro_keys_size + MACRO_KEY_INCR;
+        keys = realloc(qs->macro_keys, new_size * sizeof(unsigned short));
+        if (!keys)
+            return;
+        qs->macro_keys = keys;
+        qs->macro_keys_size = new_size;
+    }
+    qs->macro_keys[qs->nb_macro_keys++] = key;
+}
+
+typedef struct QEKeyContext {
+    int argval;
+    int noargval;
+    int sign;
+    int is_universal_arg;
+    int is_escape;
+    int nb_keys;
+    int describe_key; /* if true, the following command is only displayed */
+    void (*grab_key_cb)(void *opaque, int key);
+    void *grab_key_opaque;
     unsigned int keys[MAX_KEYS];
+    char buf[128];
+} QEKeyContext;
+
+QEKeyContext key_ctx;
+
+/*
+ * All typed keys are sent to the callback. Previous grab is aborted
+ */
+void qe_grab_keys(void (*cb)(void *opaque, int key), void *opaque)
+{
+    QEKeyContext *c = &key_ctx;
+    c->grab_key_cb = cb;
+    c->grab_key_opaque = opaque;
+}
+
+/*
+ * Abort key grabing
+ */
+void qe_ungrab_keys(void)
+{
+    QEKeyContext *c = &key_ctx;
+    c->grab_key_cb = NULL;
+    c->grab_key_opaque = NULL;
+}
+
+/* init qe key handling context */
+static void qe_key_init(void)
+{
+    QEKeyContext *c = &key_ctx;
+
+    c->is_universal_arg = 0;
+    c->is_escape = 0;
+    c->noargval = 1;
+    c->argval = NO_ARG;
+    c->sign = 1;
+    c->nb_keys = 0;
+    c->buf[0] = '\0';
+}
+
+static void qe_key_process(int key)
+{
+    QEmacsState *qs = &qe_state;
+    QEKeyContext *c = &key_ctx;
+    EditState *s;
     KeyDef *kd;
     CmdDef *d;
-    char buf[128], buf1[32];
-    int argval, noargval, sign, is_universal_arg, is_escape;
+    char buf1[32];
+    int len;
 
-    qs->abort = 0;
-    for(;;) {
-        edit_display(qs);
-        
-        is_universal_arg = 0;
-        is_escape = 0;
-        noargval = 1;
-        argval = NO_ARG;
-        sign = 1;
-        nb_keys = 0;
-        buf[0] = '\0';
-        for(;;) {
-            dpy_flush(&global_screen);
-            key = get_key(&global_screen);
-            keys[nb_keys++] = key;
-            s = qs->active_window;
-            if (!s->minibuf)
-                put_status(s, "");
+    if (qs->defining_macro) {
+        macro_add_key(key);
+    }
+    
+    if (c->grab_key_cb) {
+        c->grab_key_cb(c->grab_key_opaque, key);
+        return;
+    }
 
-            /* special case for escape : we transform it as meta so
-               that unix users are happy ! */
-            if (key == KEY_ESC) {
-                is_escape = 1;
-                goto next;
-            } else if (is_escape) {
-                if (nb_keys >= 2) {
-                    nb_keys--;
-                    keys[nb_keys - 1] = KEY_META(key);
-                }
-                is_escape = 0;
+    if (c->nb_keys >= MAX_KEYS) {
+        qe_key_init();
+        c->describe_key = 0;
+        return;
+    }
+    c->keys[c->nb_keys++] = key;
+    s = qs->active_window;
+    if (!s->minibuf) {
+        put_status(s, "");
+        dpy_flush(&global_screen);
+    }
+
+    /* special case for escape : we transform it as meta so
+       that unix users are happy ! */
+    if (key == KEY_ESC) {
+        c->is_escape = 1;
+        goto next;
+    } else if (c->is_escape) {
+        if (c->nb_keys >= 2) {
+            c->nb_keys--;
+            c->keys[c->nb_keys - 1] = KEY_META(key);
+        }
+        c->is_escape = 0;
+    }
+
+    /* see if one command is found */
+    for(kd = first_key; kd != NULL; kd = kd->next) {
+        if (kd->nb_keys >= c->nb_keys) {
+            if (!memcmp(kd->keys, c->keys, 
+                        c->nb_keys * sizeof(unsigned int)) && 
+                (kd->mode == NULL || kd->mode == s->mode)) {
+                break;
             }
-
-            /* see if one command is found */
-            for(kd = first_key; kd != NULL; kd = kd->next) {
-                if (kd->nb_keys >= nb_keys) {
-                    if (!memcmp(kd->keys, keys, 
-                                nb_keys * sizeof(unsigned int)) && 
+        }
+    }
+    if (!kd) {
+        /* no key found */
+        if (c->nb_keys == 1) {
+            if (!KEY_SPECIAL(key)) {
+                if (c->is_universal_arg) {
+                    if (key >= '0' && key <= '9') {
+                        if (c->argval == NO_ARG)
+                            c->argval = 0;
+                        c->argval = c->argval * 10 + (key - '0');
+                        c->nb_keys = 0;
+                        goto next;
+                    } else if (key == '-') {
+                        c->sign = -c->sign;
+                        c->nb_keys = 0;
+                        goto next;
+                    }
+                }
+                for(kd = first_key; kd != NULL; kd = kd->next) {
+                    if (kd->nb_keys == 1 &&
+                        kd->keys[0] == KEY_DEFAULT &&
                         (kd->mode == NULL || kd->mode == s->mode)) {
                         break;
                     }
                 }
-            }
-            if (!kd) {
-                /* no key found */
-                if (nb_keys == 1) {
-                    if (!KEY_SPECIAL(key)) {
-                        if (is_universal_arg) {
-                            if (key >= '0' && key <= '9') {
-                                if (argval == NO_ARG)
-                                    argval = 0;
-                                argval = argval * 10 + (key - '0');
-                                nb_keys = 0;
-                                goto next;
-                            } else if (key == '-') {
-                                sign = -sign;
-                                nb_keys = 0;
-                                goto next;
-                            }
-                        }
-                        for(kd = first_key; kd != NULL; kd = kd->next) {
-                            if (kd->nb_keys == 1 &&
-                                kd->keys[0] == KEY_DEFAULT &&
-                                (kd->mode == NULL || kd->mode == s->mode)) {
-                                break;
-                            }
-                        }
-                        if (kd) {
-                            kd->cmd->val = key;
-                            goto exec_cmd;
-                        }
-                    }
+                if (kd) {
+                    kd->cmd->val = (void *)key;
+                    goto exec_cmd;
                 }
-                break;
-            } else if (nb_keys == kd->nb_keys) {
-            exec_cmd:
-                d = kd->cmd;
-                if (d->action.ES == do_universal_argument && !describe_key) {
-                    /* special handling for universal argument */
-                    is_universal_arg = 1;
-                    noargval = noargval * 4;
-                    nb_keys = 0;
-                } else {
-                    if (is_universal_arg) {
-                        if (argval == NO_ARG) {
-                            argval = noargval;
-                        } else {
-                            argval = argval * sign;
-                        }
-                    }
-                    if (describe_key) {
-                        char buf1[128];
-                        put_status(s, "%s runs the command %s", 
-                                   keys_to_str(buf1, sizeof(buf1), keys, nb_keys),
-                                   d->name);
-                    } else {
-                        exec_command(s, d, argval);
-                    }
-                    break;
-                }
-            }
-        next:
-            if (nb_keys >= MAX_KEYS)
-                break;
-            /* display key pressed */
-            if (!s->minibuf) {
-                keytostr(buf1, sizeof(buf1), key);
-                len = strlen(buf);
-                if (len >= 1)
-                    buf[len-1] = ' ';
-                strcat(buf, buf1);
-                strcat(buf, "-");
-                put_status(s, buf);
             }
         }
-        if (describe_key)
-            return 0;
-        ret = qs->abort;
-        if (ret) {
-            qs->abort = 0;
-            return ret;
+        qe_key_init();
+        c->describe_key = 0;
+    } else if (c->nb_keys == kd->nb_keys) {
+    exec_cmd:
+        d = kd->cmd;
+        if (d->action.func == (void *)do_universal_argument && 
+            !c->describe_key) {
+            /* special handling for universal argument */
+            c->is_universal_arg = 1;
+            c->noargval = c->noargval * 4;
+            c->nb_keys = 0;
+        } else {
+            if (c->is_universal_arg) {
+                if (c->argval == NO_ARG) {
+                    c->argval = c->noargval;
+                } else {
+                    c->argval = c->argval * c->sign;
+                }
+            }
+            if (c->describe_key) {
+                char buf1[128];
+                put_status(s, "%s runs the command %s", 
+                           keys_to_str(buf1, sizeof(buf1), c->keys, c->nb_keys),
+                           d->name);
+                c->describe_key = 0;
+            } else {
+                exec_command(s, d, c->argval);
+            }
+            qe_key_init();
+            edit_display(qs);
+            dpy_flush(&global_screen);
+            return;
         }
     }
-}
-
-int edit_loop(QEmacsState *qs)
-{
-    return edit_loop1(qs, 0);
+ next:
+    /* display key pressed */
+    if (!s->minibuf) {
+        keytostr(buf1, sizeof(buf1), key);
+        len = strlen(c->buf);
+        if (len >= 1)
+            c->buf[len-1] = ' ';
+        strcat(c->buf, buf1);
+        strcat(c->buf, "-");
+        put_status(s, c->buf);
+        dpy_flush(&global_screen);
+    }
 }
 
 /* Print in latin 1 charset */
@@ -3196,6 +3756,35 @@ void buffer_completion(StringArray *cs, const char *input)
     }
 }
 
+/* register a new completion method */
+void register_completion(const char *name, CompletionFunc completion_func)
+{
+    CompletionEntry **lp, *p;
+
+    p = malloc(sizeof(CompletionEntry));
+    if (!p)
+        return;
+    p->name = name;
+    p->completion_func = completion_func;
+    p->next = NULL;
+
+    lp = &first_completion;
+    while (*lp != NULL) lp = &(*lp)->next;
+    *lp = p;
+}
+
+static CompletionFunc find_completion(const char *name)
+{
+    CompletionEntry *p;
+
+    if (name[0] != '\0') {
+        for(p = first_completion; p != NULL; p = p->next)
+            if (!strcmp(name, p->name))
+                return p->completion_func;
+    }
+    return NULL;
+}
+
 static int completion_sort_func(const void *p1, const void *p2)
 {
     StringItem *item1 = *(StringItem **)p1;
@@ -3203,8 +3792,17 @@ static int completion_sort_func(const void *p1, const void *p2)
     return strcmp(item1->str, item2->str);
 }
 
+static void (*minibuffer_cb)(void *opaque, char *buf);
+static void *minibuffer_opaque;
+static EditState *minibuffer_saved_active;
+
 static EditState *completion_popup_window;
 static CompletionFunc completion_function;
+
+static StringArray *minibuffer_history;
+static int minibuffer_history_index;
+static int minibuffer_history_saved_offset;
+
 
 /* XXX: utf8 ? */
 void do_completion(EditState *s)
@@ -3296,10 +3894,6 @@ void minibuf_complete_scroll_up_down(EditState *s, int dir)
     }
 }
 
-static StringArray *minibuffer_history;
-static int minibuffer_history_index;
-static int minibuffer_history_saved_offset;
-
 static void set_minibuffer_str(EditState *s, const char *str)
 {
     int len;
@@ -3307,6 +3901,27 @@ static void set_minibuffer_str(EditState *s, const char *str)
     len = strlen(str);
     eb_write(s->b, 0, (u8 *)str, len);
     s->offset = len;
+}
+
+static StringArray *get_history(const char *name)
+{
+    HistoryEntry *p;
+
+    if (name[0] == '\0')
+        return NULL;
+    for(p = first_history; p != NULL; p = p->next) {
+        if (!strcmp(p->name, name))
+            return &p->history;
+    }
+    /* not found: allocate history list */
+    p = malloc(sizeof(HistoryEntry));
+    if (!p)
+        return NULL;
+    memset(p, 0, sizeof(HistoryEntry));
+    pstrcpy(p->name, sizeof(p->name), name);
+    p->next = first_history;
+    first_history = p;
+    return &p->history;
 }
 
 void do_history(EditState *s, int dir)
@@ -3344,8 +3959,16 @@ void do_history(EditState *s, int dir)
     }
 }
 
-void do_minibuffer_exit(EditState *s)
+void do_minibuffer_exit(EditState *s, int abort)
 {
+    QEmacsState *qs = &qe_state;
+    EditBuffer *b = s->b;
+    StringArray *hist = minibuffer_history;
+    static void (*cb)(void *opaque, char *buf);
+    static void *opaque;
+    char buf[4096], *retstr;
+    int len;
+
     /* if completion is activated, then select current file only if
        the selection is highlighted */
     if (completion_popup_window && 
@@ -3357,24 +3980,80 @@ void do_minibuffer_exit(EditState *s)
         if (buf[0] != '\0')
             set_minibuffer_str(s, buf + 1);
     }
-    qe_state.abort = 1;
+
+    /* remove completion popup if present */
+    if (completion_popup_window) {
+        EditBuffer *b = completion_popup_window->b;
+        edit_close(completion_popup_window);
+        eb_free(b);
+        do_refresh(s);
+    }
+
+    len = eb_get_str(s->b, buf, sizeof(buf));
+    if (hist && hist->nb_items > 0) {
+        /* if null string, do not insert in history */
+        hist->nb_items--;
+        free(hist->items[hist->nb_items]);
+        hist->items[hist->nb_items] = NULL;
+        if (buf[0] != '\0')
+            add_string(hist, buf);
+    }
+
+    /* free prompt */
+    free(s->prompt);
+
+    edit_close(s);
+    eb_free(b);
+    /* restore active window */
+    qs->active_window = minibuffer_saved_active;
+
+    /* force status update */
+    strcpy(qe_state.status_shadow, " ");
+    put_status(NULL, "");
+
+    /* call the callback */
+    cb = minibuffer_cb;
+    opaque = minibuffer_opaque;
+    minibuffer_cb = NULL;
+    minibuffer_opaque = NULL;
+
+    if (abort) {
+        cb(opaque, NULL);
+    } else {
+        retstr = strdup(buf);
+        cb(opaque, retstr);
+    }
 }
 
-int edit_line(char *buf, int buf_size, const char *input, 
-              const char *prompt, StringArray *hist, 
-              CompletionFunc completion_func)
+/* Start minibuffer editing. When editing is finished, the callback is
+   called with an allocated string. If the string is null, it means
+   editing was aborted. */
+void minibuffer_edit(const char *input, const char *prompt, 
+                     StringArray *hist, CompletionFunc completion_func,
+                     void (*cb)(void *opaque, char *buf), void *opaque)
 {
-    EditState *s, *saved_active;
+
+    EditState *s;
     QEmacsState *qs = &qe_state;
     EditBuffer *b;
-    int len, ret;
+    int len;
+    
+    /* check if already in minibuffer editing */
+    if (minibuffer_cb) {
+        put_status(NULL, "Already editing in minibuffer");
+        cb(opaque, NULL);
+        return;
+    }
+        
+    minibuffer_cb = cb;
+    minibuffer_opaque = opaque;
 
     b = eb_new("*minibuf*", BF_SYSTEM);
 
     s = edit_new (b, 0, qs->screen->height - qs->status_height,
                   qs->screen->width, qs->status_height, 0);
     do_set_mode(s, &minibuffer_mode, NULL);
-    s->prompt = prompt;
+    s->prompt = strdup(prompt);
     s->minibuf = 1;
     s->bidir = 0;
     s->default_style = QE_STYLE_MINIBUF;
@@ -3387,7 +4066,7 @@ int edit_line(char *buf, int buf_size, const char *input,
         s->offset = len;
     }
 
-    saved_active = qs->active_window;
+    minibuffer_saved_active = qs->active_window;
     qs->active_window = s;
 
     completion_popup_window = NULL;
@@ -3398,52 +4077,28 @@ int edit_line(char *buf, int buf_size, const char *input,
         minibuffer_history_index = hist->nb_items;
         add_string(hist, "");
     }
-    ret = edit_loop(qs);
-    
-    /* remove completion popup if present */
-    if (completion_popup_window) {
-        EditBuffer *b = completion_popup_window->b;
-        edit_close(completion_popup_window);
-        eb_free(b);
-        do_refresh(s);
-    }
-
-    len = eb_get_str(s->b, buf, buf_size);
-    if (hist && hist->nb_items > 0) {
-        /* if null string, do not insert in history */
-        hist->nb_items--;
-        free(hist->items[hist->nb_items]);
-        hist->items[hist->nb_items] = NULL;
-        if (buf[0] != '\0')
-            add_string(hist, buf);
-    }
-
-    edit_close(s);
-    eb_free(b);
-    /* restore active window */
-    qs->active_window = saved_active;
-
-    /* force status update */
-    strcpy(qe_state.status_shadow, " ");
-    put_status(NULL, "");
-    if (ret != 1) {
-        return -1;
-    } else
-        return len;
 }
+
+ModeDef less_mode;
+/* XXX: incorrect to save it. Should use a safer method */
+static EditState *popup_saved_active;
 
 /* less like mode */
 void do_less_quit(EditState *s)
 {
-    qe_state.abort = 2;
-}
+    QEmacsState *qs = &qe_state;
+    EditBuffer *b;
 
-ModeDef less_mode;
+    qs->active_window = popup_saved_active;
+    b = s->b;
+    edit_close(s);
+    eb_free(b);
+}
 
 /* show a popup on a readonly buffer */
 void show_popup(EditBuffer *b)
 {
-    EditState *s, *saved_active;
+    EditState *s;
     QEmacsState *qs = &qe_state;
     int w, h, w1, h1;
     
@@ -3453,22 +4108,14 @@ void show_popup(EditBuffer *b)
     w = (w1 * 4) / 5;
     h = (h1 * 3) / 4;
 
-    s = edit_new(b, (w1 - w) / 2, (h1 - h) / 2, w, h, 
+    s = edit_new(b, (w1 - w) / 2, (h1 - h) / 2, w, h,
                  WF_POPUP);
     do_set_mode(s, &less_mode, NULL);
-    do_refresh(s);
     s->wrap = WRAP_TRUNCATE;
 
-    saved_active = qs->active_window;
+    popup_saved_active = qs->active_window;
     qs->active_window = s;
-
-    edit_loop(qs);
-    
-    edit_close(s);
     do_refresh(s);
-
-    /* restore active window */
-    qs->active_window = saved_active;
 }
 
 #ifndef CONFIG_TINY
@@ -3512,54 +4159,33 @@ EditState *find_window_right(EditState *s)
 }
 #endif
 
-static StringArray buffer_history;
-
-int read_buffer(char *bufname, int bufname_size, char *defbufname,
-                char *msg)
-{
-    char msgbuf[1024];
-
-    snprintf(msgbuf, sizeof(msgbuf), "%s(default %s) ", msg, defbufname);
-    if (edit_line(bufname, bufname_size, NULL, 
-                  msgbuf, 
-                  &buffer_history, buffer_completion) < 0)
-        return -1;
-    if (bufname[0] == '\0') {
-        pstrcpy(bufname, bufname_size, defbufname);
-    }
-    return 0;
-}
-
-void do_switch_to_buffer(EditState *s, const char *bufname1)
+/* give a good guess to the user for the next buffer */
+static EditBuffer *predict_switch_to_buffer(EditState *s)
 {
     QEmacsState *qs = s->qe_state;
-    char bufname[1024];
-    EditBuffer *b;
     EditState *e;
+    EditBuffer *b;
 
-    if (bufname1 == NULL) {
-        /* XXX: improve heuristic */
-        /* predict the most suitable buffer: not visible, not special */
-        for(b = qs->first_buffer; b != NULL; b = b->next) {
-            if (!(b->flags & BF_SYSTEM)) {
-                for(e = qs->first_window; e != NULL; e = e->next_window) {
-                    if (e->b == b)
-                        break;
-                }
-                if (!e) 
-                    goto found;
+    for(b = qs->first_buffer; b != NULL; b = b->next) {
+        if (!(b->flags & BF_SYSTEM)) {
+            for(e = qs->first_window; e != NULL; e = e->next_window) {
+                if (e->b == b)
+                    break;
             }
+            if (!e) 
+                goto found;
         }
-        /* select current buffer if none found */
-        b = s->b;
-    found:
-        if (read_buffer(bufname, sizeof(bufname), b->name,
-                        "Switch to buffer: ") < 0)
-            return;
-    } else {
-        strcpy(bufname, bufname1);
     }
-    
+    /* select current buffer if none found */
+    b = s->b;
+ found:
+    return b;
+}
+
+void do_switch_to_buffer(EditState *s, const char *bufname)
+{
+    EditBuffer *b;
+
     b = eb_find(bufname);
     if (!b)
         b = eb_new(bufname, BF_SAVELOG);
@@ -3572,21 +4198,14 @@ void do_toggle_read_only(EditState *s)
     s->b->flags ^= BF_READONLY;
 }
 
-void do_kill_buffer(EditState *s, const char *bufname1)
-{
-    QEmacsState *qs = s->qe_state;
-    char bufname[1024], buf[1024];
-    EditBuffer *b, *b1;
-    EditState *e, *e1;
+static void kill_buffer_confirm_cb(void *opaque, char *reply);
+static void kill_buffer_noconfirm(EditBuffer *b);
 
-    if (bufname1 == NULL) {
-        if (read_buffer(bufname, sizeof(bufname), s->b->name, 
-                        "Kill buffer: ") < 0)
-            return;
-    } else {
-        strcpy(bufname, bufname1);
-    }
-    
+void do_kill_buffer(EditState *s, const char *bufname)
+{
+    char buf[1024];
+    EditBuffer *b;
+
     b = eb_find(bufname);
     if (!b) {
         put_status(s, "No match");
@@ -3595,49 +4214,66 @@ void do_kill_buffer(EditState *s, const char *bufname1)
         if (b->modified && b->filename[0] != '\0') {
             snprintf(buf, sizeof(buf), 
                      "Buffer %s modified; kill anyway? (yes or no) ", bufname);
-            if (edit_line(bufname, sizeof(bufname), NULL, 
-                          buf, NULL, NULL) < 0)
-                return;
-            if (strcmp(bufname, "yes") != 0)
-                return;
+            minibuffer_edit(NULL, buf, NULL, NULL,
+                            kill_buffer_confirm_cb, b);
+        } else {
+            kill_buffer_noconfirm(b);
         }
-        /* now delete each window containing the buffer */
-        for(e = qs->first_window; e != NULL; e = e1) {
-            e1 = e->next_window;
-            if (e->b == b) {
-                /* WARNING: remove the window from qs->first_window
-                   list */
-                do_delete_window(e, 0);
-            }
-        }
-
-        /* find a new buffer to switch to */
-        for(b1 = qs->first_buffer; b1 != NULL; b1 = b1->next) {
-            if (b1 != b && !(b1->flags & BF_SYSTEM))
-                break;
-        }
-        if (!b1) 
-            b1 = eb_new("*scratch*", BF_SAVELOG);
-
-        /* if the buffer remains because we cannot delete the main
-           window, then switch to the scratch buffer */
-        for(e = qs->first_window; e != NULL; e = e->next_window) {
-            if (e->b == b) {
-                switch_to_buffer(e, b1);
-            }
-        }
-
-        /* now we can safely delete buffer */
-        eb_free(b);
-
-        do_refresh(qs->first_window);
     }
 }
 
-static StringArray file_history;
+static void kill_buffer_confirm_cb(void *opaque, char *reply)
+{
+    int yes_replied;
+    if (!reply)
+        return;
+    yes_replied = (strcmp(reply, "yes") == 0);
+    free(reply);
+    if (!yes_replied)
+        return;
+    kill_buffer_noconfirm(opaque);
+}
+
+static void kill_buffer_noconfirm(EditBuffer *b)
+{
+    QEmacsState *qs = &qe_state;
+    EditState *e, *e1;
+    EditBuffer *b1;
+    
+    /* now delete each window containing the buffer */
+    for(e = qs->first_window; e != NULL; e = e1) {
+        e1 = e->next_window;
+        if (e->b == b) {
+            /* WARNING: remove the window from qs->first_window
+               list */
+            do_delete_window(e, 0);
+        }
+    }
+    
+    /* find a new buffer to switch to */
+    for(b1 = qs->first_buffer; b1 != NULL; b1 = b1->next) {
+        if (b1 != b && !(b1->flags & BF_SYSTEM))
+            break;
+    }
+    if (!b1) 
+        b1 = eb_new("*scratch*", BF_SAVELOG);
+    
+    /* if the buffer remains because we cannot delete the main
+       window, then switch to the scratch buffer */
+    for(e = qs->first_window; e != NULL; e = e->next_window) {
+        if (e->b == b) {
+            switch_to_buffer(e, b1);
+        }
+    }
+    
+    /* now we can safely delete buffer */
+    eb_free(b);
+    
+    do_refresh(qs->first_window);
+}
 
 /* compute default path for find/save buffer */
-void get_default_path(EditState *s, char *buf, int buf_size)
+static void get_default_path(EditState *s, char *buf, int buf_size)
 {
     EditBuffer *b = s->b;
     char buf1[1024];
@@ -3652,36 +4288,51 @@ void get_default_path(EditState *s, char *buf, int buf_size)
     pathname(buf, buf_size, filename);
 }
 
-void do_load1(EditState *s, const char *filename1, int kill_buffer)
+static ModeDef *probe_mode(EditState *s, int mode, uint8_t *buf, int len)
+{
+    EditBuffer *b = s->b;
+    ModeDef *m, *selected_mode;
+    ModeProbeData probe_data;
+    int best_probe_percent, percent;
+
+    m = first_mode;
+    selected_mode = NULL;
+    best_probe_percent = 0;
+    probe_data.buf = buf;
+    probe_data.buf_size = len;
+    probe_data.filename = b->filename;
+    probe_data.mode = mode;
+
+    while (m != 0) {
+        if (m->mode_probe) {
+            percent = m->mode_probe(&probe_data);
+            if (percent > best_probe_percent) {
+                selected_mode = m;
+                best_probe_percent = percent;
+            }
+        }
+        m = m->next;
+    }
+    return selected_mode;
+}
+
+static void do_load1(EditState *s, const char *filename1, int kill_buffer)
 {
     char buf[1025];
     char filename[1024];
-    int len, best_probe_percent, percent, ret, saved;
-    ModeDef *m, *selected_mode;
-    ModeProbeData probe_data;
+    int mode, buf_size;
+    ModeDef *selected_mode;
     EditBuffer *b;
+    EditBufferDataType *bdt;
+    FILE *f;
     struct stat st;
-    const char *msg;
 
-    if (filename1 == NULL) {
-        if (kill_buffer)
-            msg = "Find alternate file: ";
-        else
-            msg = "Find file: ";
-        get_default_path(s, filename, sizeof(filename));
-        if (edit_line(buf, sizeof(buf), filename, 
-                      msg, &file_history, file_completion) < 0)
-            return;
-    } else {
-        strcpy(buf, filename1);
-    }
-    
     if (kill_buffer) {
         do_kill_buffer(s, s->b->name);
     }
 
     /* compute full name */
-    canonize_absolute_path(filename, sizeof(filename), buf);
+    canonize_absolute_path(filename, sizeof(filename), filename1);
 
     /* see if file is already edited */
     b = eb_find_file(filename);
@@ -3696,62 +4347,85 @@ void do_load1(EditState *s, const char *filename1, int kill_buffer)
 
     s->offset = 0;
     s->wrap = WRAP_LINE;
-    
-    if (stat(b->filename, &st) < 0) {
-        put_status(s, "(New file)");
-        probe_data.mode = 0666; /* regular file */
-    } else {
-        probe_data.mode = st.st_mode;
-        if (S_ISREG(st.st_mode)) {
-            saved = b->save_log;
-            b->save_log = 0;
-            if (st.st_size < MIN_MMAP_SIZE)
-                ret = load_buffer(b, b->filename, 0);
-            else {
-                ret = mmap_buffer(b, b->filename);
-                if (ret < 0) {
-                    ret = load_buffer(b, b->filename, 0);
-                }
-            }
-            if (ret < 0) {
-                put_status(s, "Could not read file");
-            } else {
-                put_status(s, "");
-            }
-            b->modified = 0;
-            b->save_log = saved;
-        }
-    }
-
-    /* autodetect mode */
-    len = eb_read(b, 0, buf, sizeof(buf) - 1);
-    buf[len] = '\0'; /* add a trailing '\0' to ease text testing */
-    m = first_mode;
-    selected_mode = NULL;
-    best_probe_percent = 0;
-    probe_data.buf = buf;
-    probe_data.buf_size = len;
-    probe_data.filename = b->filename;
-
-    while (m != 0) {
-        if (m->mode_probe) {
-            percent = m->mode_probe(&probe_data);
-            if (percent > best_probe_percent) {
-                selected_mode = m;
-                best_probe_percent = percent;
-            }
-        }
-        m = m->next;
-    }
-
-    /* autodetect buffer charset */
-    eb_set_charset(b, detect_charset(buf, len));
 
     /* switch to the newly created buffer */
     switch_to_buffer(s, b);
 
-    do_set_mode(s, selected_mode, NULL);
+    /* first we try to read the first bytes of the buffer to find the
+       buffer data type */
+    if (stat(filename, &st) < 0) {
+        put_status(s, "(New file)");
+        return;
+    } else { 
+        mode = st.st_mode;
+        buf_size = 0;
+        if (S_ISREG(mode)) {
+            f = fopen(filename, "r");
+            if (!f) 
+                goto fail;
+            buf_size = fread(buf, 1, sizeof(buf) - 1, f);
+            if (buf_size < 0) {
+            fail1:
+                fclose(f);
+                goto fail;
+            }
+        } else {
+            f = NULL;
+        }
+    }
+    buf[buf_size] = '\0';
+    selected_mode = probe_mode(s, mode, buf, buf_size);
+    if (!selected_mode)
+        goto fail1;
+    bdt = selected_mode->data_type;
+
+    /* autodetect buffer charset (could move it to raw buffer loader) */
+    if (bdt == &raw_data_type) 
+        eb_set_charset(b, detect_charset(buf, buf_size));
+
+    /* now we can set the mode */
+    do_set_mode_file(s, selected_mode, NULL, f);
+
+    if (f) {
+        fclose(f);
+    }
+
+    /* XXX: invalid place */
+    edit_invalidate(s);
+    return;
+ fail:
+    put_status(s, "Could not open '%s'", filename);
 }
+
+#if 0
+
+static void load_progress_cb(void *opaque, int size)
+{
+    EditState *s = opaque;
+    EditBuffer *b = s->b;
+    if (size >= 1024 && !b->probed)
+        probe_mode(s, S_IFREG);
+}
+
+static void load_completion_cb(void *opaque, int err)
+{
+    EditState *s = opaque;
+    int mode;
+
+    mode = S_IFREG;
+    if (err == -ENOENT || err == -ENOTDIR) {
+        put_status(s, "(New file)");
+    } else if (err == -EISDIR) {
+        mode = S_IFDIR;
+    } else if (err < 0) {
+        put_status(s, "Could not read file");
+    }
+    if (!s->b->probed)
+        probe_mode(s, mode);
+    edit_display(&qe_state);
+    dpy_flush(&global_screen);
+}
+#endif
 
 void do_load(EditState *s, const char *filename)
 {
@@ -3763,22 +4437,23 @@ void do_find_alternate_file(EditState *s, const char *filename)
     do_load1(s, filename, 1);
 }
 
-void do_insert_file(EditState *s)
+void do_insert_file(EditState *s, const char *filename)
 {
-    char buf[1024];
-    char default_path[1024];
-
-    get_default_path(s, default_path, sizeof(default_path));
-    if (edit_line(buf, sizeof(buf), default_path, 
-                  "Insert file: ", &file_history, file_completion) > 0) {
-        if (load_buffer(s->b, buf, s->offset) < 0)
-            put_status(s, "Could not read %s", buf);
+    FILE *f;
+    f = fopen(filename, "r");
+    if (!f) {
+        put_status(s, "Could not insert file '%s'", filename);
+        return;
     }
+    raw_load_buffer1(s->b, f, s->offset);
+    fclose(f);
 }
+
+static void save_edit_cb(void *opaque, char *filename);
+static void save_final(EditState *s);
 
 void do_save(EditState *s, int save_as)
 {
-    char buf[1024];
     char default_path[1024];
 
     if (!save_as && !s->b->modified) {
@@ -3788,37 +4463,158 @@ void do_save(EditState *s, int save_as)
 
     if (save_as || s->b->filename[0] == '\0') {
         get_default_path(s, default_path, sizeof(default_path));
-        if (edit_line(buf, sizeof(buf), default_path, 
-                      "Write file: ", &file_history, file_completion) < 0)
-            return;
-        set_filename(s->b, buf);
+        minibuffer_edit(default_path, 
+                        "Write file: ", get_history("file"), file_completion, 
+                        save_edit_cb, s);
+    } else {
+        save_final(s);
     }
-    
-    save_buffer(s->b, s->b->filename);
-    put_status(s, "Wrote %s", s->b->filename);
-    s->b->modified = 0;
 }
+
+static void save_edit_cb(void *opaque, char *filename)
+{
+    EditState *s = opaque;
+    if (!filename)
+        return;
+    set_filename(s->b, filename);
+    free(filename);
+    save_final(s);
+}
+
+static void save_final(EditState *s)
+{
+    int ret;
+    ret = save_buffer(s->b);
+    if (ret == 0) {
+        put_status(s, "Wrote %s", s->b->filename);
+    } else {
+        put_status(s, "Could not write %s", s->b->filename);
+    }
+}
+
+typedef struct QuitState {
+    enum {
+        QS_ASK,
+        QS_NOSAVE,
+        QS_SAVE,
+    } state;
+    int modified;
+    EditBuffer *b;
+} QuitState;
+
+static void quit_examine_buffers(QuitState *is);
+static void quit_key(void *opaque, int ch);
+static void quit_confirm_cb(void *opaque, char *reply);
 
 void do_quit(EditState *s)
 {
     QEmacsState *qs = s->qe_state;
-    EditBuffer *b;
-    char buf[2];
-    int modified;
+    QuitState *is;
 
-    modified = 0;
-    for(b = qs->first_buffer; b != NULL; b = b->next) {
-        if (!(b->flags & BF_SYSTEM) && b->filename[0] != '\0' && b->modified)
-            modified = 1;
-    }
+    is = malloc(sizeof(QuitState));
+    if (!is)
+        return;
     
-    if (modified) {
-        if (!(edit_line(buf, sizeof(buf), NULL, 
-                        "Leave changes ? : ", NULL, NULL) > 0 &&
-              (buf[0] == 'y' || buf[0] == 'Y')))
-            return;
+    /* scan each buffer and ask to save it if it was modified */
+    is->modified = 0;
+    is->state = QS_ASK;
+    is->b = qs->first_buffer;
+    
+    qe_grab_keys(quit_key, is);
+    quit_examine_buffers(is);
+}
+
+/* analyse next buffer and ask question if needed */
+static void quit_examine_buffers(QuitState *is)
+{
+    EditBuffer *b;
+    
+    while (is->b != NULL) {
+        b = is->b;
+        if (!(b->flags & BF_SYSTEM) && b->filename[0] != '\0' && b->modified) {
+            switch(is->state) {
+            case QS_ASK:
+                /* XXX: display cursor */
+                put_status(NULL, "Save file %s? (y, n, !, ., q) ", 
+                           b->filename);
+                dpy_flush(&global_screen);
+                /* will wait for a key */
+                return;
+            case QS_NOSAVE:
+                is->modified = 1;
+                break;
+            case QS_SAVE:
+                save_buffer(b);
+                break;
+            }
+        }
+        is->b = is->b->next;
     }
-    qs->abort = 2;
+    qe_ungrab_keys();
+
+    /* now asks for confirmation or exit directly */
+    if (is->modified) {
+        minibuffer_edit(NULL, "Modified buffers exist; exit anyway? (yes or no) ", 
+                        NULL, NULL,
+                        quit_confirm_cb, NULL);
+        edit_display(&qe_state);
+        dpy_flush(&global_screen);
+    } else {
+        url_exit();
+    }
+}
+
+static void quit_key(void *opaque, int ch)
+{
+    QuitState *is = opaque;
+    EditBuffer *b;
+
+    switch(ch) {
+    case 'y':
+    case ' ':
+        /* save buffer */
+        goto do_save;
+    case 'n':
+    case KEY_DELETE:
+        is->modified = 1;
+        break;
+    case 'q':
+    case KEY_RET:
+        is->state = QS_NOSAVE;
+        is->modified = 1;
+        break;
+    case '!':
+        /* save all buffers */
+        is->state = QS_SAVE;
+        goto do_save;
+    case '.':
+        /* save current and exit */
+        is->state = QS_NOSAVE;
+    do_save:
+        b = is->b;
+        save_buffer(b);
+        break;
+    case KEY_CTRL('g'):
+        /* abort */
+        put_status(NULL, "Quit");
+        dpy_flush(&global_screen);
+        qe_ungrab_keys();
+        return;
+    default:
+        /* get another key */
+        return;
+    }
+    is->b = is->b->next;
+    quit_examine_buffers(is);
+}
+
+static void quit_confirm_cb(void *opaque, char *reply)
+{
+    if (!reply)
+        return;
+    if (reply[0] == 'y' || reply[0] == 'Y')
+        url_exit();
+    free(reply);
 }
 
 
@@ -3939,177 +4735,206 @@ static int last_search_string_len = 0;
 
 int search_abort_func(void *opaque)
 {
-    if (fast_test_event_poll_flag) {
-        fast_test_event_poll_flag = 0;
-        return qe_idle_poll();
+    return is_user_input_pending();
+}
+
+typedef struct ISearchState {
+    EditState *s;
+    int start_offset;
+    int dir;
+    int pos;
+    int stack_ptr;
+    int search_flags;
+    int found_offset;
+    unsigned int search_string[SEARCH_LENGTH];
+} ISearchState;
+
+static void isearch_display(ISearchState *is)
+{
+    EditState *s = is->s;
+    char ubuf[256], *uq;
+    u8 buf[2*SEARCH_LENGTH], *q; /* XXX: incorrect size */
+    int i, len, hex_nibble, h;
+    unsigned int v;
+    int search_offset;
+    int flags;
+    
+    /* prepare the search bytes */
+    q = buf;
+    search_offset = is->start_offset;
+    hex_nibble = 0;
+    for(i=0;i<is->pos;i++) {
+        v = is->search_string[i];
+        if (!(v & FOUND_TAG)) {
+            if ((q - buf) < (sizeof(buf) - 10)) {
+                if (s->hex_mode) {
+                    h = to_hex(v);
+                    if (h >= 0) {
+                        if (hex_nibble == 0)
+                            *q = h << 4;
+                        else
+                            *q++ |= h;
+                        hex_nibble ^= 1;
+                    }
+                } else {
+                    q += unicode_to_charset(q, v, s->b->charset);
+                }
+            }
+        } else {
+            search_offset = (v & ~FOUND_TAG) + is->dir;
+        }
     }
-    return 0;
+    len = q - buf;
+    if (len == 0) {
+        s->offset = is->start_offset;
+        is->found_offset = -1;
+    } else {
+        flags = is->search_flags;
+        if (s->hex_mode)
+            flags = 0;
+        is->found_offset = eb_search(s->b, search_offset, is->dir, buf, len, 
+                                     flags, search_abort_func, NULL);
+        if (is->found_offset >= 0)
+            s->offset = is->found_offset + len;
+    }
+            
+    /* display search string */
+    uq = ubuf;
+    if (is->found_offset < 0 && len > 0)
+        usprintf(&uq, "Failing ");
+    if (s->hex_mode) {
+        usprintf(&uq, "hex ");
+    } else {
+        if (is->search_flags & SEARCH_FLAG_WORD)
+            usprintf(&uq, "word ");
+        if (is->search_flags & SEARCH_FLAG_IGNORECASE)
+            usprintf(&uq, "case-insensitive ");
+        else if (!(is->search_flags & SEARCH_FLAG_SMARTCASE))
+            usprintf(&uq, "case-sensitive ");
+    }
+    usprintf(&uq, "I-search");
+    if (is->dir < 0)
+        usprintf(&uq, " backward");
+    usprintf(&uq, ": ");
+    for(i=0;i<is->pos;i++) {
+        v = is->search_string[i];
+        if (!(v & FOUND_TAG)) {
+            uq = utf8_encode(uq, v);
+        }
+    }
+    *uq = '\0';
+
+        /* display text */
+    center_cursor(s);
+    edit_display(s->qe_state);
+
+    put_status(NULL, ubuf);
+
+    dpy_flush(s->screen);
+}
+
+static void isearch_key(void *opaque, int ch)
+{
+    ISearchState *is = opaque;
+    EditState *s = is->s;
+    int i, j;
+
+    switch(ch) {
+    case KEY_BACKSPACE:
+        if (is->pos > 0)
+            is->pos--;
+        break;
+    case KEY_CTRL('g'):
+        s->offset = is->start_offset;
+        put_status(s, "Quit");
+    the_end:
+        /* save current searched string */
+        if (is->pos > 0) {
+            j = 0;
+            for(i=0;i<is->pos;i++) {
+                if (!(is->search_string[i] & FOUND_TAG))
+                    last_search_string[j++] = is->search_string[i];
+            }
+            last_search_string_len = j;
+        }
+        qe_ungrab_keys();
+        free(is);
+        return;
+    case KEY_CTRL('s'):
+        is->dir = 1;
+        goto addpos;
+    case KEY_CTRL('r'):
+        is->dir = -1;
+    addpos:
+        /* use last seached string if no input */
+        if (is->pos == 0) {
+            memcpy(is->search_string, last_search_string, 
+                   last_search_string_len * sizeof(unsigned int));
+            is->pos = last_search_string_len;
+        } else {
+            /* add the match position, if any */
+            if (is->pos < SEARCH_LENGTH && is->found_offset >= 0)
+                is->search_string[is->pos++] = FOUND_TAG | is->found_offset;
+        }
+        break;
+#if 0
+    case KEY_CTRL('q'):
+        ch = get_key(s->screen);
+        goto addch; 
+    case KEY_CTRL('w'):
+    case KEY_CTRL('y'):
+        /* emacs compatibility: get word / line */
+        break;
+#endif
+        /* case / word */
+    case KEY_CTRL('w'):
+        is->search_flags ^= SEARCH_FLAG_WORD;
+        break;
+    case KEY_CTRL('c'):
+        is->search_flags ^= SEARCH_FLAG_IGNORECASE;
+        is->search_flags &= ~SEARCH_FLAG_SMARTCASE;
+        break;
+    default:
+        if (KEY_SPECIAL(ch)) {
+            /* exit search mode */
+            if (is->found_offset >= 0) {
+                s->b->mark = is->found_offset;
+            } else {
+                s->b->mark = is->start_offset;
+            }
+            put_status(s, "Marked");
+            /* repost key */
+            if (ch != KEY_RET)
+                unget_key(ch);
+            goto the_end;
+        } else {
+            //        addch:
+            if (is->pos < SEARCH_LENGTH) {
+                is->search_string[is->pos++] = ch;
+            }
+        }
+        break;
+    }
+    isearch_display(is);
 }
 
 /* XXX: handle busy */
 void do_isearch(EditState *s, int dir)
 {
-    int ch, i, len, hex_nibble, h, j;
-    char ubuf[256], *uq;
-    unsigned int search_string[SEARCH_LENGTH], v;
-    u8 buf[2*SEARCH_LENGTH], *q; /* XXX: incorrect size */
-    int pos, start_offset, found_offset, stack_ptr, search_offset;
-    int search_flags, flags;
+    ISearchState *is;
 
-    pos = 0;
-    start_offset = s->offset;
-    stack_ptr = 0;
-    search_flags = SEARCH_FLAG_SMARTCASE;
-    for(;;) {
-        /* prepare the search bytes */
-        q = buf;
-        search_offset = start_offset;
-        hex_nibble = 0;
-        for(i=0;i<pos;i++) {
-            v = search_string[i];
-            if (!(v & FOUND_TAG)) {
-                if ((q - buf) < (sizeof(buf) - 10)) {
-                    if (s->hex_mode) {
-                        h = to_hex(v);
-                        if (h >= 0) {
-                            if (hex_nibble == 0)
-                                *q = h << 4;
-                            else
-                                *q++ |= h;
-                            hex_nibble ^= 1;
-                        }
-                    } else {
-                        q += unicode_to_charset(q, v, s->b->charset);
-                    }
-                }
-            } else {
-                search_offset = (v & ~FOUND_TAG) + dir;
-            }
-        }
-        len = q - buf;
-        if (len == 0) {
-            s->offset = start_offset;
-            found_offset = -1;
-        } else {
-            flags = search_flags;
-            if (s->hex_mode)
-                flags = 0;
-            found_offset = eb_search(s->b, search_offset, dir, buf, len, 
-                                     flags, search_abort_func, NULL);
-            if (found_offset >= 0)
-                s->offset = found_offset + len;
-        }
-            
-        /* display search string */
-        uq = ubuf;
-        if (found_offset < 0 && len > 0)
-            usprintf(&uq, "Failing ");
-        if (s->hex_mode) {
-            usprintf(&uq, "hex ");
-        } else {
-            if (search_flags & SEARCH_FLAG_WORD)
-                usprintf(&uq, "word ");
-            if (search_flags & SEARCH_FLAG_IGNORECASE)
-                usprintf(&uq, "case-insensitive ");
-            else if (!(search_flags & SEARCH_FLAG_SMARTCASE))
-                usprintf(&uq, "case-sensitive ");
-        }
-        usprintf(&uq, "I-search");
-        if (dir < 0)
-            usprintf(&uq, " backward");
-        usprintf(&uq, ": ");
-        for(i=0;i<pos;i++) {
-            v = search_string[i];
-            if (!(v & FOUND_TAG)) {
-                uq = utf8_encode(uq, v);
-            }
-        }
-        *uq = '\0';
-
-        /* display text */
-        center_cursor(s);
-        edit_display(s->qe_state);
-
-        put_status(NULL, ubuf);
-
-        dpy_flush(s->screen);
-
-        ch = get_key(s->screen);
-        switch(ch) {
-        case 127:
-            if (pos > 0)
-                pos--;
-            break;
-        case KEY_CTRL('g'):
-            s->offset = start_offset;
-            put_status(s, "Quit");
-            goto the_end;
-        case KEY_CTRL('s'):
-            dir = 1;
-            goto addpos;
-        case KEY_CTRL('r'):
-            dir = -1;
-        addpos:
-            /* use last seached string if no input */
-            if (pos == 0) {
-                memcpy(search_string, last_search_string, 
-                       last_search_string_len * sizeof(unsigned int));
-                pos = last_search_string_len;
-            } else {
-                /* add the match position, if any */
-                if (pos < SEARCH_LENGTH && found_offset >= 0)
-                    search_string[pos++] = FOUND_TAG | found_offset;
-            }
-            break;
-        case KEY_CTRL('q'):
-            ch = get_key(s->screen);
-            goto addch; 
-#if 0
-        case KEY_CTRL('w'):
-        case KEY_CTRL('y'):
-            /* emacs compatibility: get word / line */
-            break;
-#endif
-            /* case / word */
-        case KEY_CTRL('w'):
-            search_flags ^= SEARCH_FLAG_WORD;
-            break;
-        case KEY_CTRL('c'):
-            search_flags ^= SEARCH_FLAG_IGNORECASE;
-            search_flags &= ~SEARCH_FLAG_SMARTCASE;
-            break;
-        default:
-            if (KEY_SPECIAL(ch)) {
-                /* exit search mode */
-                if (found_offset >= 0) {
-                    s->b->mark = found_offset;
-                } else {
-                    s->b->mark = start_offset;
-                }
-                put_status(s, "Marked");
-                /* repost key */
-                if (ch != KEY_RET)
-                    unget_key(ch);
-                goto the_end;
-            } else {
-            addch:
-                if (pos < SEARCH_LENGTH) {
-                    search_string[pos++] = ch;
-                }
-            }
-            break;
-        }
-    }
- the_end: ;
-    /* save current searched string */
-    if (pos > 0) {
-        j = 0;
-        for(i=0;i<pos;i++) {
-            if (!(search_string[i] & FOUND_TAG))
-                last_search_string[j++] = search_string[i];
-        }
-        last_search_string_len = j;
-    }
+    is = malloc(sizeof(ISearchState));
+    if (!is)
+        return;
+    is->s = s;
+    is->start_offset = s->offset;
+    is->dir = dir;
+    is->pos = 0;
+    is->stack_ptr = 0;
+    is->search_flags = SEARCH_FLAG_SMARTCASE;
+    
+    qe_grab_keys(isearch_key, is);
+    isearch_display(is);
 }
 
 static int to_bytes(EditState *s1, u8 *dst, int dst_size, const char *str)
@@ -4149,77 +4974,113 @@ static int to_bytes(EditState *s1, u8 *dst, int dst_size, const char *str)
     }
 }
 
-static StringArray search_history;
-static StringArray replace_history;
+typedef struct QueryReplaceState {
+    EditState *s;
+    int nb_reps;
+    int search_bytes_len, replace_bytes_len, found_offset;
+    int replace_all;
+    char search_str[SEARCH_LENGTH];
+    char replace_str[SEARCH_LENGTH];
+    u8 search_bytes[SEARCH_LENGTH];
+    u8 replace_bytes[SEARCH_LENGTH];
+} QueryReplaceState;
 
-void do_query_replace(EditState *s)
+static void query_replace_abort(QueryReplaceState *is)
 {
-    char buf[2*SEARCH_LENGTH];
-    u8 search_str[SEARCH_LENGTH], replace_str[SEARCH_LENGTH];
-    u8 search_bytes[SEARCH_LENGTH], replace_bytes[SEARCH_LENGTH];
-    int search_bytes_len, replace_bytes_len, nb_reps, found_offset;
-    int replace_all, ch;
+    EditState *s = is->s;
+
+    qe_ungrab_keys();
+    put_status(NULL, "Replaced %d occurrences", is->nb_reps);
+    free(is);
+    edit_display(s->qe_state);
+    dpy_flush(&global_screen);
+}
+
+static void query_replace_replace(QueryReplaceState *is)
+{
+    EditState *s = is->s;
+
+    eb_delete(s->b, is->found_offset, is->search_bytes_len);
+    eb_insert(s->b, is->found_offset, is->replace_bytes, is->replace_bytes_len);
+    is->found_offset += is->replace_bytes_len;
+    is->nb_reps++;
+}
+
+static void query_replace_display(QueryReplaceState *is)
+{
+    EditState *s = is->s;
+
+ redo:
+    is->found_offset = eb_search(s->b, is->found_offset, 1, 
+                                 is->search_bytes, is->search_bytes_len, 
+                                 0, NULL, NULL);
+    if (is->found_offset < 0) {
+        query_replace_abort(is);
+        return;
+    }
+    
+    if (is->replace_all) {
+        query_replace_replace(is);
+        goto redo;
+    }
+    
+    /* display text */
+    s->offset = is->found_offset;
+    center_cursor(s);
+    edit_display(s->qe_state);
+    
+    put_status(NULL, "Query replace %s with %s: ", 
+               is->search_str, is->replace_str);
+    dpy_flush(&global_screen);
+}
+
+static void query_replace_key(void *opaque, int ch)
+{
+    QueryReplaceState *is = opaque;
+
+    switch(ch) {
+    case 'y':
+    case ' ':
+        query_replace_replace(is);
+        break;
+    case '!':
+        is->replace_all = 1;
+        break;
+    case 'n':
+    case KEY_DELETE:
+        break;
+    default:
+        query_replace_abort(is);
+        return;
+    }
+    query_replace_display(is);
+}
+    
+static void do_query_replace(EditState *s, 
+                             const char *search_str, const char *replace_str)
+{
+    QueryReplaceState *is;
     
     if (s->b->flags & BF_READONLY)
         return;
 
-    if (edit_line(search_str, sizeof(search_str), NULL, 
-                  "Query replace: ", &search_history, NULL) <= 0)
+    is = malloc(sizeof(QueryReplaceState));
+    if (!is)
         return;
-    search_bytes_len = to_bytes(s, search_bytes, sizeof(search_bytes), 
-                                search_str);
+    is->s = s;
+    pstrcpy(is->search_str, sizeof(is->search_str), search_str);
+    pstrcpy(is->replace_str, sizeof(is->replace_str), replace_str);
 
-    snprintf(buf, sizeof(buf), "Query replace %s with: ", search_str);
-    if (edit_line(replace_str, sizeof(replace_str), NULL, 
-                  buf, &replace_history, NULL) < 0)
-        return;
-    replace_bytes_len = to_bytes(s, replace_bytes, sizeof(replace_bytes), 
-                                 replace_str);
-    
-    nb_reps = 0;
-    replace_all = 0;
-    found_offset = s->offset;
-    for(;;) {
-        found_offset = eb_search(s->b, found_offset, 1, 
-                                 search_bytes, search_bytes_len, 0, NULL, NULL);
-        if (found_offset < 0)
-            break;
+    is->search_bytes_len = to_bytes(s, is->search_bytes, sizeof(is->search_bytes), 
+                                    search_str);
+    is->replace_bytes_len = to_bytes(s, is->replace_bytes, sizeof(is->replace_bytes), 
+                                     replace_str);
+    is->nb_reps = 0;
+    is->replace_all = 0;
+    is->found_offset = s->offset;
 
-        if (replace_all)
-            goto do_replace;
-
-        /* display text */
-        s->offset = found_offset;
-        center_cursor(s);
-        edit_display(s->qe_state);
-
-        put_status(NULL, "Query replace %s with %s: ", 
-                   search_str, replace_str);
-
-        dpy_flush(s->screen);
-
-        ch = get_key(s->screen);
-        switch(ch) {
-        case 'y':
-        case ' ':
-        do_replace:
-            eb_delete(s->b, found_offset, search_bytes_len);
-            eb_insert(s->b, found_offset, replace_bytes, replace_bytes_len);
-            found_offset += replace_bytes_len;
-            nb_reps++;
-            break;
-        case '!':
-            replace_all = 1;
-            break;
-        case 'n':
-        case KEY_DELETE:
-            break;
-        default:
-            goto the_end;
-        }
-    }
- the_end:
-    put_status(NULL, "Replaces %d occurrences", nb_reps);
+    qe_grab_keys(query_replace_key, is);
+    query_replace_display(is);
 }
 
 void do_doctor(EditState *s)
@@ -4265,7 +5126,6 @@ void do_refresh(EditState *s1)
                                         QE_STYLE_STATUS);
     new_mode_line_height = get_line_height(qe_state.screen, 
                                            QE_STYLE_MODE_LINE);
-    
     /* see if resize is necessary */
     if (qs->width != width ||
         qs->height != height ||
@@ -4538,7 +5398,7 @@ void do_describe_bindings(EditState *s)
 void do_describe_key_briefly(EditState *s)
 {
     put_status(s, "Describe key briefly:");
-    edit_loop1(s->qe_state, 1);
+    key_ctx.describe_key = 1;
 }
 
 void do_help_for_help(EditState *s)
@@ -4559,98 +5419,10 @@ void do_help_for_help(EditState *s)
     b->flags |= BF_READONLY;
     if (show) {
         show_popup(b);
-        eb_free(b);
     }
-}
-
-/* macros */
-
-void do_start_macro(EditState *s)
-{
-    QEmacsState *qs = s->qe_state;
-
-    if (qs->defining_macro) {
-        qs->defining_macro = 0;
-        put_status(s, "Already defining kbd macro");
-        return;
-    }
-    qs->defining_macro = 1;
-    free(qs->macro_keys);
-    qs->macro_keys = NULL;
-    qs->nb_macro_keys = 0;
-    qs->macro_keys_size = 0;
-    put_status(s, "Defining kbd macro...");
-}
-
-void do_end_macro(EditState *s)
-{
-    QEmacsState *qs = s->qe_state;
-
-    /* if called inside a macro, it is last recorded keys, so ignore
-       it */
-    if (qs->macro_key_index != -1)
-        return;
-
-    if (!qs->defining_macro) {
-        put_status(s, "Not defining kbd macro");
-        return;
-    }
-    qs->defining_macro = 0;
-    put_status(s, "Keyboard macro defined");
-}
-
-void do_call_macro(EditState *s)
-{
-    QEmacsState *qs = s->qe_state;
-
-    if (qs->defining_macro) {
-        qs->defining_macro = 0;
-        put_status(s, "Can't execute macro while defining one");
-        return;
-    }
-
-    if (qs->nb_macro_keys > 0) {
-        qs->macro_key_index = 0;
-    }
-}
-
-#define MACRO_KEY_INCR 64
-
-static void macro_add_key(int key)
-{
-    QEmacsState *qs = &qe_state;
-    unsigned short *keys;
-    int new_size;
-
-    if (qs->nb_macro_keys >= qs->macro_keys_size) {
-        new_size = qs->macro_keys_size + MACRO_KEY_INCR;
-        keys = realloc(qs->macro_keys, new_size * sizeof(unsigned short));
-        if (!keys)
-            return;
-        qs->macro_keys = keys;
-        qs->macro_keys_size = new_size;
-    }
-    qs->macro_keys[qs->nb_macro_keys++] = key;
 }
 
 #ifdef WIN32
-
-void qe_get_event(QEEvent *ev)
-{
-    QEmacsState *qs = &qe_state;
-    QEPollData qe_poll;
-    QEPollData *pd = &qe_poll;
-    int ret;
-
-    for(;;) {
-        ret = qs->screen->dpy.dpy_poll(qs->screen, pd, ev);
-        if (ret) {
-            break;
-        }
-    }
-}
-
-int fast_test_event_poll_flag = 0;
 
 void qe_event_init(void)
 {
@@ -4658,73 +5430,14 @@ void qe_event_init(void)
 
 #else
 
-/* XXX: move that to unix specific file */
-void poll_add_fd(QEPollData *pd, int fd, int flags)
-{
-    if (fd > pd->fd_max)
-        pd->fd_max = fd;
-    if (flags & QE_POLLIN) 
-        FD_SET(fd, &pd->rfds);
-    if (flags & QE_POLLOUT) 
-        FD_SET(fd, &pd->wfds);
-}
-
-void poll_add_pid(QEPollData *pd, int pid)
-{
-    /* Well: currently nothing to do since we got signaled */
-}
-
-void qe_get_event(QEEvent *ev)
-{
-    QEmacsState *qs = &qe_state;
-    EditBuffer *b;
-    QEPollData qe_poll;
-    QEPollData *pd = &qe_poll;
-    int ret;
-    struct timeval *tv1, tv;
-
-    for(;;) {
-        pd->timeout = MAXINT;
-        pd->fd_max = -1;
-        FD_ZERO(&pd->rfds);
-        FD_ZERO(&pd->wfds);
-        FD_ZERO(&pd->efds);
-        /* poll each buffer */
-        ret = 0;
-        for(b = qs->first_buffer; b != NULL; b = b->next) {
-            if (b->poll) {
-                ret |= b->poll(b, pd);
-            }
-        }
-        if (ret) {
-            /* temporary kludge to redisplay */
-            ev->type = QE_UPDATE_EVENT;
-            break;
-        }
-        ret = qs->screen->dpy.dpy_poll(qs->screen, pd, ev);
-        if (ret) {
-            break;
-        }
-        if (pd->timeout != MAXINT) {
-            tv.tv_sec = pd->timeout / 1000;
-            tv.tv_usec = pd->timeout % 1000;
-            tv1 = &tv;
-        } else {
-            tv1 = NULL;
-        }
-        
-        select(pd->fd_max + 1, &pd->rfds, &pd->wfds, &pd->efds, tv1);
-    }
-}
-
 /* we install a signal handler to set poll_flag to one so that we can
-   avoid polling to aften in some cases */
+   avoid polling too often in some cases */
 
-int fast_test_event_poll_flag = 0;
+int __fast_test_event_poll_flag = 0;
 
 static void poll_action(int sig)
 {
-    fast_test_event_poll_flag = 1;
+    __fast_test_event_poll_flag = 1;
 }
 
 /* init event system */
@@ -4744,14 +5457,14 @@ void qe_event_init(void)
     setitimer(ITIMER_VIRTUAL, &itimer, NULL);
 }
 
-#endif
-
 /* see also qe_fast_test_event() */
-int qe_idle_poll(void)
+int __is_user_input_pending(void)
 {
-    QEmacsState *qs = &qe_state;
-    return qs->screen->dpy.dpy_poll(qs->screen, NULL, NULL);
+    QEditScreen *s = &global_screen;
+    return s->dpy.dpy_is_user_input_pending(s);
 }
+
+#endif
 
 #ifndef CONFIG_TINY
 
@@ -4880,6 +5593,10 @@ static void save_selection(void)
 void wheel_scroll_up_down(EditState *s, int dir)
 {
     int line_height;
+
+    /* only apply to text modes */
+    if (!s->mode->text_display)
+        return;
 
     line_height = get_line_height(s->screen, s->default_style);
     perform_scroll_up_down(s, dir * WHEEL_SCROLL_STEP * line_height);
@@ -5030,59 +5747,37 @@ void unget_key(int key)
     qs->ungot_key = key;
 }
 
-int get_key(QEditScreen *s)
+
+/* handle an event sent by the GUI */
+void qe_handle_event(QEEvent *ev)
 {
     QEmacsState *qs = &qe_state;
-    QEEvent ev;
-    int key;
 
-    /* unget key handling (only one entry in the unget buffer now) */
-    if (qs->ungot_key != -1) {
-        key = qs->ungot_key;
-        qs->ungot_key = -1;
-        return key;
-    }
-
- redo:
-    if (qs->macro_key_index == -1) {
-        qe_get_event(&ev);
-        switch(ev.type) {
-        case QE_KEY_EVENT:
-            key = ev.key_event.key;
-            if (qs->defining_macro) {
-                macro_add_key(key);
-            }
-            break;
-        case QE_EXPOSE_EVENT:
-            do_refresh(qs->first_window);
-            goto redraw;
-        case QE_UPDATE_EVENT:
-        redraw:
-            edit_display(qs);
-            dpy_flush(s);
-            goto redo;
+    switch(ev->type) {
+    case QE_KEY_EVENT:
+        qe_key_process(ev->key_event.key);
+        break;
+    case QE_EXPOSE_EVENT:
+        do_refresh(qs->first_window);
+        goto redraw;
+    case QE_UPDATE_EVENT:
+    redraw:
+        edit_display(qs);
+        dpy_flush(qs->screen);
+        break;
 #ifndef CONFIG_TINY
-        case QE_BUTTON_PRESS_EVENT:
-        case QE_BUTTON_RELEASE_EVENT:
-        case QE_MOTION_EVENT:
-            mouse_event(&ev);
-            goto redo;
-        case QE_SELECTION_CLEAR_EVENT:
-            save_selection();
-            goto redraw;
+    case QE_BUTTON_PRESS_EVENT:
+    case QE_BUTTON_RELEASE_EVENT:
+    case QE_MOTION_EVENT:
+        mouse_event(ev);
+        break;
+    case QE_SELECTION_CLEAR_EVENT:
+        save_selection();
+        goto redraw;
 #endif
-        default:
-            goto redo;
-        }
-    } else {
-        if (qs->macro_key_index >= qs->nb_macro_keys) {
-            /* end of macro execution */
-            qs->macro_key_index = -1;
-            goto redo;
-        }
-        key = qs->macro_keys[qs->macro_key_index++];
+    default:
+        break;
     }
-    return key;
 }
 
 static int text_mode_probe(ModeProbeData *p)
@@ -5105,6 +5800,7 @@ int text_mode_init(EditState *s, ModeSavedData *saved_data)
     } else {
         memcpy(s, saved_data->generic_data, SAVED_DATA_SIZE);
     }
+    s->hex_mode = 0;
     return 0;
 }
 
@@ -5170,29 +5866,18 @@ int find_resource_file(char *path, int path_size, const char *pattern)
 
 /******************************************************/
 /* config file parsing */
-enum ParseType {
-    PT_INT,
-    PT_STR,
-};
-
-typedef struct ParseArg {
-    enum ParseType type;
-    union {
-        char str[512];
-        int val;
-    } u;
-} ParseArg;
 
 int parse_config_file(EditState *s, const char *filename)
 {
     FILE *f;
-    char line[1024];
-    char cmd[128], *q;
-    const char *p;
+    char line[1024], str[1024];
+    char cmd[128], *q, *str1;
+    const char *p, *r;
     int err, line_num;
     CmdDef *d;
-    ParseArg args[3];
-    int nb_args, c, i;
+    int nb_args, c, i, first;
+    void *args[MAX_CMD_ARGS];
+    unsigned char args_type[MAX_CMD_ARGS];
 
     f = fopen(filename, "r");
     if (!f)
@@ -5231,66 +5916,76 @@ int parse_config_file(EditState *s, const char *filename)
         }
         skip_spaces(&p);
 
+        nb_args = 0;
         c = '(';
         if (*p != c)
             goto expected;
         p++;
 
-        switch(d->proto) {
-        case CMD_ES:
-        case CMD_ESv:
-        case CMD_ESp:
-        default:
-            nb_args = 0;
-            break;
-        case CMD_ESi:
-            nb_args = 1;
-            args[0].type = PT_INT;
-            break;
-        case CMD_ESs:
-            nb_args = 1;
-            args[0].type = PT_STR;
-            break;
-        case CMD_ESss:
-            nb_args = 2;
-            args[0].type = PT_STR;
-            args[1].type = PT_STR;
-            break;
-        case CMD_ESsi:
-            nb_args = 2;
-            args[0].type = PT_STR;
-            args[1].type = PT_INT;
-            break;
-        case CMD_ESii:
-            nb_args = 2;
-            args[0].type = PT_INT;
-            args[1].type = PT_INT;
-            break;
-        case CMD_ESsss:
-            nb_args = 3;
-            args[0].type = PT_STR;
-            args[1].type = PT_STR;
-            args[2].type = PT_STR;
-            break;
+        /* first argument is always the window */
+        args_type[nb_args++] = CMD_ARG_WINDOW;
+
+        /* construct argument type list */
+        r = d->name + strlen(d->name) + 1;
+        for(;;) {
+            unsigned char arg_type;
+            int ret;
+
+            ret = parse_arg(&r, &arg_type, NULL, 0, NULL, 0, NULL, 0);
+            if (ret < 0)
+                goto badcmd;
+            if (ret == 0)
+                break;
+            if (nb_args >= MAX_CMD_ARGS) {
+            badcmd:
+                fprintf(stderr, "%s:%d: badly defined command '%s'\n", 
+                        filename, line_num, cmd);
+                goto fail;
+            }
+            args_type[nb_args++] = arg_type;
         }
- 
+
+        /* fill args to avoid problems if error */
+        for(i=0;i<nb_args;i++)
+            args[i] = NULL;
+
         if (*p == '(')
             p++;
+        first = 1;
         for(i=0;i<nb_args;i++) {
+            /* pseudo arguments: skip them */
+            switch(args_type[i]) {
+            case CMD_ARG_WINDOW:
+                args[i] = (void *)s;
+                continue;
+            case CMD_ARG_INTVAL:
+            case CMD_ARG_STRINGVAL:
+                args[i] = (void *)d->val;
+                continue;
+            }
+            
             skip_spaces(&p);
-            switch(args[i].type) {
-            default:
-            case PT_INT:
-                args[i].u.val = strtol(p, (char**)&p, 0);
+            if (!first) {
+                c = ',';
+                if (*p != c) 
+                    goto expected;
+                p++;
+                skip_spaces(&p);
+            }
+            first = 0;
+            
+            switch(args_type[i]) {
+            case CMD_ARG_INT:
+                args[i] = (void *)strtol(p, (char**)&p, 0);
                 break;
-            case PT_STR:
+            case CMD_ARG_STRING:
                 if (*p != '\"') {
                     fprintf(stderr, "%s:%d: string expected\n", 
                             filename, line_num);
-                    goto next_line;
+                    goto fail;
                 }
                 p++;
-                q = args[i].u.str;
+                q = str;
                 while (*p != '\"' && *p != '\0') {
                     c = *p++;
                     if (c == '\\') {
@@ -5304,21 +5999,17 @@ int parse_config_file(EditState *s, const char *filename)
                             break;
                         }
                     }
-                    if ((q - args[i].u.str) < sizeof(args[i].u.str) - 1)
+                    if ((q - str) < sizeof(str) - 1)
                         *q++ = c;
                 }
                 *q = '\0';
                 if (*p == '\"')
                     p++;
+                str1 = strdup(str);
+                if (!str1)
+                    goto fail;
+                args[i] = (void *)str1;
                 break;
-            }
-            skip_spaces(&p);
-
-            if (i != (nb_args - 1)) {
-                c = ',';
-                if (*p != c) 
-                    goto expected;
-                p++;
             }
         }
         skip_spaces(&p);
@@ -5327,40 +6018,19 @@ int parse_config_file(EditState *s, const char *filename)
         expected:
             fprintf(stderr, "%s:%d: '%c' expected\n", 
                     filename, line_num, c);
-            goto next_line;
+            goto fail;
         }
 
-        /* XXX: merge with exec command */
-        switch(d->proto) {
-        case CMD_ES:
-            d->action.ES(s);
-            break;
-        case CMD_ESv:
-            d->action.ESv(s, d->val);
-            break;
-        case CMD_ESp:
-            d->action.ESp(s, (void *)d->val);
-            break;
-        case CMD_ESi:
-            d->action.ESi(s, args[0].u.val);
-            break;
-        case CMD_ESs:
-            d->action.ESs(s, args[0].u.str);
-            break;
-        case CMD_ESss:
-            d->action.ESss(s, args[0].u.str, args[1].u.str);
-            break;
-        case CMD_ESsi:
-            d->action.ESsi(s, args[0].u.str, args[1].u.val);
-            break;
-        case CMD_ESii:
-            d->action.ESii(s, args[0].u.val, args[1].u.val);
-            break;
-        case CMD_ESsss:
-            d->action.ESsss(s, args[0].u.str, args[1].u.str, args[2].u.str);
-            break;
+        /* now we can execute the command */
+        call_func(d->action.func, nb_args, args, args_type);
+
+    fail:
+        /* free the arguments */
+        for(i=0;i<nb_args;i++) {
+            if (args_type[i] == CMD_ARG_STRING) {
+                free(args[i]);
+            }
         }
-    next_line: ;
     }
     fclose(f);
     return 0;
@@ -5442,7 +6112,7 @@ static CmdOptionDef cmd_options[] = {
     { NULL },
 };
 
-#if (defined(__GNUC__) || defined(__TINYC__)) && !defined(__BOUNDS_CHECKING_ON)
+#if defined(__GNUC__) || defined(__TINYC__)
 static inline void init_all_modules(void)
 {
     int (*initcall)(void);
@@ -5450,8 +6120,13 @@ static inline void init_all_modules(void)
     
     ptr = (void **)&__initcall_first;
     for(;;) {
+        /* NOTE: if bound checking is on, a '\0' is inserted between
+           each initialized 'void *' */
+#if defined(__BOUNDS_CHECKING_ON)
+        ptr = (void **)((long)ptr + (2 * sizeof(void *)));
+#else
         ptr++;
-        /* NOTE: if bound checking is on, this dereference is incorrect */
+#endif
         initcall = *ptr;
         if (initcall == NULL)
             break;
@@ -5501,18 +6176,27 @@ void load_all_modules(void)
 
 #endif
 
+typedef struct QEArgs {
+    int argc;
+    char **argv;
+} QEArgs;
 
-int main(int argc, char **argv)
+/* init function */
+void qe_init(void *opaque)
 {
+    QEArgs *args = opaque;
+    int argc = args->argc;
+    char **argv = args->argv;
     EditState *s;
     EditBuffer *b;
     QEDisplay *dpy;
-    int i, optind;
+    int i, optind, is_player;
     char *home_path;
 
     /* compute resources path */
     strcpy(qe_state.res_path, 
-           "/usr/share/qe:/usr/local/share/qe:/usr/lib/qe:/usr/local/lib/qe");
+           CONFIG_QE_PREFIX "/share/qe:" CONFIG_QE_PREFIX "/lib/qe:"
+           "/usr/share/qe:/usr/lib/qe");
     home_path = getenv("HOME");
     if (home_path) {
         pstrcat(qe_state.res_path, sizeof(qe_state.res_path), ":");
@@ -5522,13 +6206,20 @@ int main(int argc, char **argv)
     qe_state.macro_key_index = -1; /* no macro executing */
     qe_state.ungot_key = -1; /* no unget key */
     
+    eb_init();
     charset_init();
     init_input_methods();
     load_ligatures();
-    
+
     /* init basic modules */
     qe_register_mode(&text_mode);
     qe_register_cmd_table(basic_commands, NULL);
+
+    register_completion("command", command_completion);
+    register_completion("charset", charset_completion);
+    register_completion("style", style_completion);
+    register_completion("file", file_completion);
+    register_completion("buffer", buffer_completion);
     
     /* minibuf mode inherits from text mode */
     memcpy(&minibuffer_mode, &text_mode, sizeof(ModeDef));
@@ -5543,7 +6234,6 @@ int main(int argc, char **argv)
     qe_register_mode(&less_mode);
     qe_register_cmd_table(less_commands, "less");
     
-
     qe_register_cmd_line_options(cmd_options);
 
     /* init all external modules in link order */
@@ -5553,6 +6243,21 @@ int main(int argc, char **argv)
     /* load all dynamic modules */
     load_all_modules();
 #endif
+
+    /* see if invoked as player */
+    {
+        const char *p;
+        p = argv[0];
+        p = strrchr(p, '/');
+        if (!p)
+            p = argv[0];
+        else
+            p++;
+        if (!strcmp(p, "ffplay"))
+            is_player = 1;
+        else
+            is_player = 0;
+    }
 
     /* handle options */
     optind = 1;
@@ -5614,6 +6319,8 @@ int main(int argc, char **argv)
        dummy display driver to have a consistent state */
     parse_config(s);
 
+    qe_key_init();
+
     /* select the suitable display manager */
     dpy = probe_display();
     if (!dpy) {
@@ -5626,18 +6333,41 @@ int main(int argc, char **argv)
                 dpy->name);
         exit(1);
     }
-    
+
     qe_event_init();
+
+    put_status(s, "QEmacs %s - Press F1 for help", QE_VERSION);
+
+    do_refresh(s);
 
     /* load file(s) */
     for(i=optind;i<argc;i++) {
         do_load(s, argv[i]);
     }
-
-    do_refresh(s);
-    put_status(s, "QEmacs %s - Press F1 for help", QE_VERSION);
-    edit_loop(s->qe_state);
     
+    if (is_player && optind >= argc) {
+        /* if player, go to directory mode by default if no file selected */
+        do_dired(s);
+    }
+
+    edit_display(&qe_state);
+    dpy_flush(&global_screen);
+}
+
+
+#ifdef CONFIG_WIN32
+int main1(int argc, char **argv)
+#else
+int main(int argc, char **argv)
+#endif
+{
+    QEArgs args;
+
+    args.argc = argc;
+    args.argv = argv;
+
+    url_main_loop(qe_init, &args);
+
     close_input_methods();
 
     dpy_close(&global_screen);

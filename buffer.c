@@ -24,6 +24,10 @@
 static void eb_addlog(EditBuffer *b, enum LogOperation op, 
                       int offset, int size);
 
+extern EditBufferDataType raw_data_type;
+
+EditBufferDataType *first_buffer_data_type = NULL;
+
 /************************************************************/
 /* basic access to the edit buffer */
 
@@ -127,7 +131,7 @@ void eb_write(EditBuffer *b, int offset, u8 *buf, int size)
     }
 }
 
-/* internal function for insertion : at 'buf' of size 'size' at the
+/* internal function for insertion : 'buf' of size 'size' at the
    beginning of the page at page_index */
 static void eb_insert1(EditBuffer *b, int page_index, u8 *buf, int size)
 {
@@ -151,7 +155,6 @@ static void eb_insert1(EditBuffer *b, int page_index, u8 *buf, int size)
     }
     
     /* now add new pages if necessary */
-    
     n = (size + MAX_PAGE_SIZE - 1) / MAX_PAGE_SIZE;
     if (n > 0) {
         b->nb_pages += n;
@@ -434,6 +437,9 @@ EditBuffer *eb_new(const char *name, int flags)
 
     pstrcpy(b->name, sizeof(b->name), name);
     b->flags = flags;
+
+    /* set default data type */
+    b->data_type = &raw_data_type;
 
     /* XXX: suppress save_log and always use flag ? */
     b->save_log = ((flags & BF_SAVELOG) != 0);
@@ -1036,27 +1042,128 @@ int eb_get_char_offset(EditBuffer *b, int offset)
 
 #define IOBUF_SIZE 32768
 
-int load_buffer(EditBuffer *b, const char *filename, int offset)
+#if 0
+
+typedef struct BufferIOState {
+    URLContext *handle;
+    void (*progress_cb)(void *opaque, int size);
+    void (*completion_cb)(void *opaque, int err);
+    void *opaque;
+    int offset;
+    int saved_flags;
+    int saved_log;
+    int nolog;
+    unsigned char buffer[IOBUF_SIZE];
+} BufferIOState;
+
+static void load_connected_cb(void *opaque, int err);
+static void load_read_cb(void *opaque, int size);
+static void eb_io_stop(EditBuffer *b, int err);
+
+/* load a buffer asynchronously and launch the callback. The buffer
+   stays in 'loading' state while begin loaded. It is also marked
+   readonly. */
+int load_buffer(EditBuffer *b, const char *filename, 
+                int offset, int nolog,
+                void (*progress_cb)(void *opaque, int size), 
+                void (*completion_cb)(void *opaque, int err), void *opaque)
 {
-    int fd, len;
+    URLContext *h;
+    BufferIOState *s;
+    
+    /* cannot load a buffer if already I/Os or readonly */
+    if (b->flags & (BF_LOADING | BF_SAVING | BF_READONLY))
+        return -1;
+    s = malloc(sizeof(BufferIOState));
+    if (!s)
+        return -1;
+    b->io_state = s;
+    h = url_new();
+    if (!h) {
+        free(b->io_state);
+        b->io_state = NULL;
+        return -1;
+    }
+    s->handle = h;
+    s->saved_flags = b->flags;
+    s->nolog = nolog;
+    if (s->nolog) {
+        s->saved_log = b->save_log;
+        b->save_log = 0;
+    }
+    b->flags |= BF_LOADING | BF_READONLY;
+    s->handle = h;
+    s->progress_cb = progress_cb;
+    s->completion_cb = completion_cb;
+    s->opaque = opaque;
+    s->offset = offset;
+    printf("connect_async: '%s'\n", filename);
+    url_connect_async(s->handle, filename, URL_RDONLY,
+                      load_connected_cb, b);
+    return 0;
+}
+
+static void load_connected_cb(void *opaque, int err)
+{
+    EditBuffer *b = opaque;
+    BufferIOState *s = b->io_state;
+    printf("connect_cb: err=%d\n", err);
+    if (err) {
+        eb_io_stop(b, err);
+        return;
+    }
+    url_read_async(s->handle, s->buffer, IOBUF_SIZE, load_read_cb, b);
+}
+
+static void load_read_cb(void *opaque, int size)
+{
+    EditBuffer *b = opaque;
+    BufferIOState *s = b->io_state;
+
+    printf("read_cb: size=%d\n", size);
+    if (size < 0) {
+        eb_io_stop(b, -EIO);
+    } else if (size == 0) {
+        /* end of file */
+        eb_io_stop(b, 0);
+    } else {
+        eb_insert(b, s->offset, s->buffer, size);
+        s->offset += size;
+        /* launch next read request */
+        url_read_async(s->handle, s->buffer, IOBUF_SIZE, load_read_cb, b);
+    }
+}
+
+static void eb_io_stop(EditBuffer *b, int err)
+{
+    BufferIOState *s = b->io_state;
+
+    b->flags = s->saved_flags;
+    if (s->nolog) {
+        b->modified = 0;
+        b->save_log = s->saved_log;
+    }
+    url_close(s->handle);
+    s->completion_cb(s->opaque, err);
+    free(s);
+    b->io_state = NULL;
+}
+#endif
+
+int raw_load_buffer1(EditBuffer *b, FILE *f, int offset)
+{
+    int len;
     unsigned char buf[IOBUF_SIZE];
 
-    fd = open(filename, O_RDONLY);
-    if (fd < 0)
-        return -1;
-
     for(;;) {
-        len = read(fd, buf, IOBUF_SIZE);
-        if (len < 0) {
-            close(fd);
+        len = fread(buf, 1, IOBUF_SIZE, f);
+        if (len < 0)
             return -1;
-        }
         if (len == 0)
             break;
         eb_insert(b, offset, buf, len);
         offset += len;
     }
-    close(fd);
     return 0;
 }
 
@@ -1113,31 +1220,28 @@ int mmap_buffer(EditBuffer *b, const char *filename)
 
 #endif
 
-int save_buffer(EditBuffer *b, const char *filename)
+static int raw_load_buffer(EditBuffer *b, FILE *f)
+{
+    int ret;
+    struct stat st;
+
+    if (stat(b->filename, &st) == 0 &&
+        st.st_size >= MIN_MMAP_SIZE) {
+        ret = mmap_buffer(b, b->filename);
+    } else {
+        ret = raw_load_buffer1(b, f, 0);
+    }
+    return ret;
+}
+
+static int raw_save_buffer(EditBuffer *b, const char *filename)
 {
     int fd, len, size;
     unsigned char buf[IOBUF_SIZE];
-    char buf1[MAX_FILENAME_SIZE];
-    struct stat st;
-    int mode;
 
-    /* get old file permission */
-    mode = 0644;
-    if (stat(filename, &st) == 0)
-        mode = st.st_mode & 0777;
-
-    /* backup old file */
-    strcpy(buf1, filename);
-    strcat(buf1, "~");
-    rename(filename, buf1);
-
-    fd = open(filename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    fd = open(filename, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0)
         return -1;
-#ifndef WIN32
-    /* set correct file mode to old file permissions */
-    fchmod(fd, mode);
-#endif
 
     size = b->total_size;
     while (size > 0) {
@@ -1153,9 +1257,12 @@ int save_buffer(EditBuffer *b, const char *filename)
         size -= len;
     }
     close(fd);
-    log_reset(b);
-    b->modified = 0;
     return 0;
+}
+
+static void raw_close_buffer(EditBuffer *b)
+{
+    /* nothing to do */
 }
 
 /* Associate a buffer with a file and rename it to match the
@@ -1296,4 +1403,76 @@ int eb_next_line(EditBuffer *b, int offset)
             break;
     }
     return offset;
+}
+
+/* buffer data type handling */
+
+void eb_register_data_type(EditBufferDataType *bdt)
+{
+    EditBufferDataType **lp;
+
+    lp = &first_buffer_data_type;
+    while (*lp != NULL)
+        lp = &(*lp)->next;
+    bdt->next = NULL;
+    *lp = bdt;
+}
+
+/*
+ * save buffer according to its data type
+ */
+int save_buffer(EditBuffer *b)
+{
+    int ret, mode;
+    char buf1[MAX_FILENAME_SIZE];
+    const char *filename;
+    struct stat st;
+
+    if (!b->data_type->buffer_save)
+        return -1;
+    
+    filename = b->filename;
+    /* get old file permission */
+    mode = 0644;
+    if (stat(filename, &st) == 0)
+        mode = st.st_mode & 0777;
+
+    /* backup old file if present */
+    strcpy(buf1, filename);
+    strcat(buf1, "~");
+    rename(filename, buf1);
+
+    ret = b->data_type->buffer_save(b, filename);
+    if (ret < 0)
+        return ret;
+
+#ifndef WIN32
+    /* set correct file mode to old file permissions */
+    chmod(filename, mode);
+#endif
+    /* reset log */
+    log_reset(b);
+    b->modified = 0;
+    return 0;
+}
+
+/* invalidate buffer raw data */
+void eb_invalidate_raw_data(EditBuffer *b)
+{
+    b->save_log = 0;
+    eb_delete(b, 0, b->total_size);
+    log_reset(b);
+}
+
+EditBufferDataType raw_data_type = {
+    "raw",
+    raw_load_buffer,
+    raw_save_buffer,
+    raw_close_buffer,
+};
+
+/* init buffer handling */
+void eb_init(void)
+{
+    eb_register_data_type(&raw_data_type);
 }

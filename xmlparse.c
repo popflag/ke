@@ -191,6 +191,54 @@ static inline void strbuf_addch(StringBuffer *b, int ch)
     }
 }
 
+/* offset compression */
+
+typedef struct OffsetBuffer {
+    unsigned int *offsets;
+    int nb_allocated_offsets;
+    int nb_offsets;
+    unsigned int last_offset;
+} OffsetBuffer;
+
+static void offsetbuf_init(OffsetBuffer *b)
+{
+    b->offsets = NULL;
+    b->nb_allocated_offsets = 0;
+    b->nb_offsets = 0;
+    b->last_offset = -2; /* ensures that a normal offset will be added
+                            first without adding more tests */
+}
+
+static void offsetbuf_reset(OffsetBuffer *b)
+{
+    free(b->offsets);
+    offsetbuf_init(b);
+}
+
+/* XXX: return an error if memory fails ? */
+static void offsetbuf_add(OffsetBuffer *b, unsigned int offset)
+{
+    int n;
+
+    if (offset == (b->last_offset + 1)) {
+        /* just indicate a run of offsets */
+        b->offsets[b->nb_offsets - 1] |= 0x80000000;
+    } else {
+        if (b->nb_offsets >= b->nb_allocated_offsets) {
+            n = b->nb_allocated_offsets;
+            if (!n)
+                n = 1;
+            n = n * 2;
+            b->offsets = realloc(b->offsets, n * sizeof(unsigned int));
+            if (!b->offsets)
+                return;
+            b->nb_allocated_offsets = n;
+        }
+        b->offsets[b->nb_offsets++] = offset;
+    }
+    b->last_offset = offset;
+}
+
 #define LOOKAHEAD_SIZE  16
 
 struct XMLState {

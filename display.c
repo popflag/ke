@@ -194,3 +194,85 @@ void selection_request(QEditScreen *s)
     if (s->dpy.dpy_selection_request)
         s->dpy.dpy_selection_request(s);
 }
+
+QEBitmap *bmp_alloc(QEditScreen *s, int width, int height, 
+                    QEBitmapFormat format, int flags)
+{
+    QEBitmap *b;
+
+    if (!s->dpy.dpy_bmp_alloc)
+        return NULL;
+    b = malloc(sizeof(QEBitmap));
+    if (!b)
+        return NULL;
+    b->width = width;
+    b->height = height;
+    b->format = format;
+    b->flags = flags;
+    if (s->dpy.dpy_bmp_alloc(s, b) < 0) {
+        free(b);
+        return NULL;
+    }
+    return b;
+}
+
+void bmp_free(QEditScreen *s, QEBitmap *b)
+{
+    s->dpy.dpy_bmp_free(s, b);
+    free(b);
+}
+
+void bmp_draw(QEditScreen *s, QEBitmap *b, 
+              int dst_x, int dst_y, int dst_w, int dst_h, 
+              int offset_x, int offset_y, int flags)
+{
+    s->dpy.dpy_bmp_draw(s, b, dst_x, dst_y, dst_w, dst_h, 
+                        offset_x, offset_y, flags);
+}
+
+/* used to access the bitmap data. Return the necessary pointers to
+   modify the image in 'pict'. */
+void bmp_lock(QEditScreen *s, QEBitmap *bitmap, QEPicture *pict,
+              int x1, int y1, int w1, int h1)
+{
+    s->dpy.dpy_bmp_lock(s, bitmap, pict, x1, y1, w1, h1);
+}
+
+void bmp_unlock(QEditScreen *s, QEBitmap *bitmap)
+{
+    s->dpy.dpy_bmp_unlock(s, bitmap);
+}
+
+#if 0
+/* bitmap cache */
+typedef struct QECachedBitmap {
+    QEBitmap *bitmap;
+    char url[1];
+    int refcount;
+    struct QECachedBitmap *next;
+} QECachedBitmap;
+
+/* dst_w or dst_h can be zero if unspecified */
+/* XXX: add scaling for printing */
+QECachedBitmap *cbmp_open(QEditScreen *s, 
+                          const char *url,
+                          int dst_w, int dst_h)
+{
+}
+
+/* return the DESTINATION size of the bitmap. return non zero if
+   unknown size */
+int cbmp_get_size(QECachedBitmap *bitmap, int *w_ptr, int *h_ptr)
+{
+}
+
+void cbmp_draw(QEditScreen *s, QECachedBitmap *bitmap, 
+               int dst_x, int dst_y, int dst_w, int dst_h, 
+               int offset_x, int offset_y, int flags)
+{
+}
+
+void cbmp_close(QEditScreen *cbmp)
+{
+}
+#endif

@@ -28,8 +28,6 @@ static int list_get_colorized_line(EditState *s, unsigned int *buf, int buf_size
     offset1 = offset;
     len = eb_get_line(s->b, buf, buf_size, &offset1);
 
-    
-
     if (((qs->active_window == s) || s->force_highlight) &&
         s->offset >= offset && s->offset < offset1) {
         /* highlight the line if the cursor is inside */

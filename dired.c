@@ -20,7 +20,7 @@
 
 typedef struct DiredState {
     StringArray items;
-
+    int last_pos;
     char path[1024]; /* current path */
 } DiredState;
 
@@ -28,10 +28,18 @@ static void open_new_file(EditState *s);
 
 static void dired_display(EditState *s)
 {
+    DiredState *ds = s->mode_data;
+    int pos;
+
     list_mode.display(s);
 
     /* open file so that user can see it before it is selected */
-    open_new_file(s);
+    /* XXX: find a better solution (callback) */
+    pos = list_get_pos(s);
+    if (pos != ds->last_pos) {
+        ds->last_pos = pos;
+        open_new_file(s);
+    }
 }
 
 void dired_free(EditState *s)
@@ -84,6 +92,7 @@ void build_dired_list(EditState *s, const char *path)
 
     /* free previous list, if any */
     dired_free(s);
+    hs->last_pos = -1;
 
     canonize_path(hs->path, sizeof(hs->path), path);
 
@@ -158,6 +167,7 @@ void build_dired_list(EditState *s, const char *path)
         if (i != hs->items.nb_items - 1)
             eb_printf(b, "\n");
     }
+    b->modified = 0;
 }
 
 static void get_dired_filename(EditState *s, 
@@ -279,7 +289,7 @@ ModeDef dired_mode;
 
 /* open dired window on the left. The directory of the current file is
    used */
-static void do_dired(EditState *s)
+void do_dired(EditState *s)
 {
     DiredState *hs;
     QEmacsState *qs = s->qe_state;

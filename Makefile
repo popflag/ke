@@ -1,14 +1,14 @@
-########################################################
-# Configuration
-#
-# Define CONFIG_TINY to have the smallest version (all other defines
-# are set to default values)
+include config.mak
+
+# from configure
 #CONFIG_TINY=y
-#
-# Define CONFIG_X11 to add X11 support (tty is still supported)
-# Define CONFIG_XFT to add X11 antialiased/Truetype fonts support with Xft.
-CONFIG_X11=y
+#CONFIG_X11=y
 #CONFIG_XFT=y
+#CONFIG_WIN32=y
+#CONFIG_PNG_OUTPUT=y
+#CONFIG_FFMPEG=y
+
+# currently fixes
 #
 # Define CONFIG_ALL_MODES to include all edit modes
 #
@@ -33,26 +33,22 @@ CONFIG_DOCBOOK=y
 # Define it to include dynamic loaded module support
 #
 #CONFIG_DLL=y
-#
-# Define CONFIG_WIN32 to test windows compiling
-#
-#CONFIG_WIN32=y
-#
-# Define CONFIG_PNG_OUTPUT to output PNG in the html2png tool
-#
-CONFIG_PNG_OUTPUT=y
 
+ifdef CONFIG_WIN32
 HOST_CC=gcc
-CC=$(HOST_CC)
-PROFILE=
-CFLAGS=-Wall -O2 -g $(PROFILE)
+else
+HOST_CC=$(CC)
+endif
+CFLAGS:=-Wall -g $(CFLAGS)
+ifdef TARGET_GPROF
+CFLAGS+= -p
+LDFLAGS+= -p
+endif
+ifdef TARGET_ARCH_X86
 #CFLAGS+=-fomit-frame-pointer
-#CPU dependent flags
 CFLAGS+=-m386 -malign-functions=0
-LDFLAGS= $(PROFILE)
-STRIP=strip -s -R .comment -R .note
-DEFINES=
-prefix=/usr/local
+endif
+DEFINES=-DHAVE_QE_CONFIG_H
 
 ########################################################
 # do not modify after this
@@ -68,12 +64,9 @@ CONFIG_UNICODE_JOIN=
 CONFIG_ALL_KMAPS=
 CONFIG_HTML=
 CONFIG_DOCBOOK=
-DEFINES+=-DCONFIG_TINY
 endif
 
 ifdef CONFIG_WIN32
-CC=i386-mingw32msvc-gcc
-STRIP=i386-mingw32msvc-strip
 CONFIG_ALL_KMAPS=
 CONFIG_X11=
 CONFIG_DLL=
@@ -81,11 +74,10 @@ EXE=.exe
 endif
 
 ifdef CONFIG_PNG_OUTPUT
-DEFINES+=-DCONFIG_PNG_OUTPUT
 HTMLTOPPM_LIBS+= -lpng
 endif
 
-QE_VERSION=0.3pre12
+QE_VERSION=0.3pre13
 
 DEFINES+=-DQE_VERSION=\"$(QE_VERSION)\"
 
@@ -104,13 +96,14 @@ LIBS+=-ldl
 # export some qemacs symbols
 LDFLAGS+=-Wl,-E
 endif
+LIBS+=-lm
 
 TARGETS+=qe$(EXE) qe-doc.html
 
 OBJS=qe.o charset.o buffer.o \
-     input.o unicode_join.o display.o util.o hex.o list.o
+     input.o unicode_join.o display.o util.o hex.o list.o cutils.o
 ifndef CONFIG_WIN32
-OBJS+= tty.o 
+OBJS+= unix.o tty.o 
 endif
 
 # more charsets if needed
@@ -119,10 +112,15 @@ OBJS+=charsetmore.o charset_table.o
 endif
 
 ifdef CONFIG_ALL_MODES
-OBJS+= unihex.o clang.o xml.o mpeg.o bufed.o
+OBJS+= unihex.o clang.o xml.o bufed.o
 ifndef CONFIG_WIN32
 OBJS+= shell.o dired.o 
 endif
+endif
+
+ifdef CONFIG_WIN32
+OBJS+= win32.o
+LIBS+= -lgdi32
 endif
 
 # currently not used in qemacs
@@ -136,12 +134,17 @@ ifdef CONFIG_XFT
 DEFINES+= -DCONFIG_XFT
 LIBS+=-lXft
 endif
+ifdef CONFIG_XV
+LIBS+=-lXv
+endif
 LIBS+= -L/usr/X11R6/lib -lXext -lX11
 endif
 
 ifdef CONFIG_HTML
 OBJS+=css.o cssparse.o xmlparse.o html.o html_style.o
+ifndef CONFIG_WIN32
 TARGETS+=html2png
+endif
 endif
 
 ifdef CONFIG_DOCBOOK
@@ -150,6 +153,13 @@ endif
 
 ifdef CONFIG_UNICODE_JOIN
 OBJS+= arabic.o indic.o qfribidi.o unihex.o
+endif
+
+ifdef CONFIG_FFMPEG
+OBJS+= video.o image.o
+LIBS+=  -L$(FFMPEG_LIBDIR)/libavcodec -L$(FFMPEG_LIBDIR)/libavformat -lavformat -lavcodec -lz -lpthread
+DEFINES+= -I$(FFMPEG_SRCDIR)/libavcodec -I$(FFMPEG_SRCDIR)/libavformat
+TARGETS+=ffplay
 endif
 
 # must be the last object
@@ -164,6 +174,9 @@ qe$(EXE): qe_g
 	cp $< $@
 	$(STRIP) $@
 	@ls -l $@
+
+ffplay: qe$(EXE)
+	ln -sf $< $@
 
 qe.o: qe.c qe.h qfribidi.h
 
@@ -198,7 +211,8 @@ clean:
            html2png fbftoqe fbffonts.c
 
 install: qe qe.1 kmaps ligatures html2png
-	install -m 755 qe $(prefix)/bin
+	install -m 755 qe $(prefix)/bin/qemacs
+	ln -sf qemacs $(prefix)/bin/qe
 	mkdir -p $(prefix)/share/qe
 	install kmaps ligatures $(prefix)/share/qe
 	install qe.1 $(prefix)/man/man1
@@ -223,7 +237,7 @@ bufed.c html_style.c qestyles.h x11.c buffer.c ligtoqe.c \
 qfribidi.c clang.c xml.c dired.c list.c qfribidi.h html2png.c \
 charsetmore.c charset_table.c cptoqe.c \
 libfbf.c fbfrender.c cfb.c fbftoqe.c libfbf.h fbfrender.h cfb.h \
-display.c mpeg.c shell.c \
+display.c display.h mpeg.c shell.c \
 docbook.c docbook.css docbook_style.c \
 unifont.lig kmaps html.css xterm-146-dw-patch \
 ligatures qe-doc.texi qe-doc.html \
@@ -231,19 +245,23 @@ tests/HELLO.txt tests/TestPage.txt tests/test-hebrew \
 tests/test-capital-rtl tests/test-capital-rtl.ref \
 tests/testbidi.html \
 plugin-example/Makefile  plugin-example/my_plugin.c \
-fonts/fixed10.fbf  fonts/fixed12.fbf  fonts/fixed13.fbf  fonts/fixed14.fbf \
+image.c video.c win32.c configure VERSION \
+cutils.c cutils.h unix.c
+
+# fonts
+FILES+=fonts/fixed10.fbf  fonts/fixed12.fbf  fonts/fixed13.fbf  fonts/fixed14.fbf \
 fonts/helv10.fbf   fonts/helv12.fbf   fonts/helv14.fbf   fonts/helv18.fbf \
 fonts/helv24.fbf   fonts/helv8.fbf    fonts/times10.fbf  fonts/times12.fbf \
 fonts/times14.fbf  fonts/times18.fbf  fonts/times24.fbf  fonts/times8.fbf \
 fonts/unifont.fbf
 
 FILE=qemacs-$(QE_VERSION)
-FILES:=$(addprefix $(FILE)/,$(FILES))
 
 tar:
 	rm -rf /tmp/$(FILE)
-	cp -r ../qemacs /tmp/$(FILE)
-	( cd /tmp ; tar zcvf ~/$(FILE).tar.gz $(FILES) )
+	mkdir -p /tmp/$(FILE)
+	cp -P $(FILES) /tmp/$(FILE)
+	( cd /tmp ; tar zcvf ~/$(FILE).tar.gz $(FILE) )
 	rm -rf /tmp/$(FILE)
 
 #
@@ -281,12 +299,13 @@ endif
 KMAPS=Arabic.kmap ArmenianEast.kmap ArmenianWest.kmap Chinese-CJ.kmap \
       Cyrillic.kmap Czech.kmap DE-RU.kmap Danish.kmap Dutch.kmap \
       Esperanto.kmap Ethiopic.kmap French.kmap Georgian.kmap German.kmap \
-      Greek.kmap GreekMono.kmap Guarani.kmap Hebrew.kmap Hungarian.kmap \
+      Greek.kmap GreekMono.kmap Guarani.kmap Hebrew.kmap HebrewIsraeli.kmap \
+      Hungarian.kmap \
       KOI8_R.kmap Kana.kmap Lithuanian.kmap Mnemonic.kmap Polish.kmap \
       Russian.kmap SGML.kmap TeX.kmap Troff.kmap VNtelex.kmap \
       Vietnamese.kmap XKB_iso8859-4.kmap
 #     Hangul.kmap Hangul2.kmap Hangul3.kmap Unicode2.kmap 
-KMAPS_DIR=/usr/local/share/yudit/data
+KMAPS_DIR=$(prefix)/share/yudit/data
 KMAPS:=$(addprefix $(KMAPS_DIR)/, $(KMAPS))
 
 kmaptoqe: kmaptoqe.c
@@ -334,7 +353,7 @@ fbffonts.c: fbftoqe $(FONTS)
 #
 # html2png tool (XML/HTML/CSS2 renderer test tool)
 #
-OBJS=css.o cssparse.o xmlparse.o html_style.o util.o \
+OBJS=css.o cssparse.o xmlparse.o html_style.o util.o cutils.o \
      arabic.o indic.o qfribidi.o \
      display.o unicode_join.o charset.o charsetmore.o charset_table.o \
      libfbf.o fbfrender.o cfb.o fbffonts.o

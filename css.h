@@ -353,8 +353,8 @@ struct CSSBox {
        formatting context) */
     unsigned char last_space;
     /* next inline box in an inline formatting context. Only used
-       during bidi pass, so we could this field in another field to
-       save space */
+       during bidi pass, so we could put this field in another field
+       to save space */
     struct CSSBox *next_inline; 
     /* parent box */
     struct CSSBox *parent; 

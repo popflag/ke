@@ -20,11 +20,15 @@
 #include <dirent.h>
 
 #ifdef WIN32
+#include <sys/timeb.h>
 
-/* XXX: not suffisant */
+/* XXX: not suffisant, but OK for basic operations */
 int fnmatch(const char *pattern, const char *string, int flags)
 {
-    return !strcmp(pattern, string);
+    if (pattern[0] == '*')
+        return 0;
+    else
+        return strcmp(pattern, string) != 0;
 }
 
 #else
@@ -104,9 +108,23 @@ void find_file_close(FindFileState *s)
         closedir(s->dir);
 }
 
+#ifdef WIN32
+/* convert '/' to '\' */
+static void path_win_to_unix(char *buf)
+{
+    char *p;
+    p = buf;
+    while (*p) {
+        if (*p == '\\')
+            *p = '/';
+        p++;
+    }
+}
+#endif
+
 /* suppress redundant ".", ".." and "/" from paths */
 /* XXX: make it better */
-void canonize_path(char *buf, int buf_size, const char *path)
+static void canonize_path1(char *buf, int buf_size, const char *path)
 {
     const char *p;
     char *q, *q1;
@@ -114,7 +132,7 @@ void canonize_path(char *buf, int buf_size, const char *path)
     char file[1024];
 
     p = path;
-    abs_path = (*p == '/');
+    abs_path = (p[0] == '/');
     buf[0] = '\0';
     for(;;) {
         /* extract file */
@@ -169,14 +187,50 @@ void canonize_path(char *buf, int buf_size, const char *path)
     }
 }
 
+void canonize_path(char *buf, int buf_size, const char *path)
+{
+    const char *p;
+    /* check for URL protocol or windows drive */
+    p = strchr(path, ':');
+    if (p) {
+        if ((p - path) == 1) {
+            /* windows drive : we canonize only the following path */
+            buf[0] = p[0];
+            buf[1] = p[1];
+            canonize_path1(buf + 2, buf_size - 2, p);
+        } else {
+            /* URL: it is already canonized */
+            pstrcpy(buf, buf_size, path);
+        }
+    } else {
+        /* simple unix path */
+        canonize_path1(buf, buf_size, path);
+    }
+}
+
+/* return TRUE if absolute path. works for files and URLs */
+static int is_abs_path(const char *path)
+{
+    const char *p;
+    p = strchr(path, ':');
+    if (p)
+        p++;
+    else
+        p = path;
+    return *p == '/';
+}
+
 /* canonize the path and make it absolute */
 void canonize_absolute_path(char *buf, int buf_size, const char *path1)
 {
     char path[1024];
 
-    if (path1[0] != '/') {
+    if (!is_abs_path(path1)) {
         /* XXX: should call it again */
         getcwd(path, sizeof(path));
+#ifdef WIN32
+        path_win_to_unix(path);
+#endif
         pstrcat(path, sizeof(path), "/");
         pstrcat(path, sizeof(path), path1);
     } else {
@@ -217,26 +271,6 @@ const char *pathname(char *buf, int buf_size, const char *filename)
     return buf;
 }
 
-/* copy a string and truncate it. */
-char *pstrcpy(char *buf, int buf_size, const char *s)
-{
-    char *q, *q_end;
-    int c;
-
-    if (buf_size > 0) {
-        q = buf;
-        q_end = buf + buf_size - 1;
-        while (q < q_end) {
-            c = *s++;
-            if (c == '\0')
-                break;
-            *q++ = c;
-        }
-        *q = '\0';
-    }
-    return buf;
-}
-
 /* copy the nth first char of a string and truncate it. */
 char *pstrncpy(char *buf, int buf_size, const char *s, int len)
 {
@@ -258,16 +292,6 @@ char *pstrncpy(char *buf, int buf_size, const char *s, int len)
     return buf;
 }
 
-/* strcat and truncate. */
-char *pstrcat(char *buf, int buf_size, const char *s)
-{
-    int len;
-    len = strlen(buf);
-    if (len < buf_size) 
-        pstrcpy(buf + len, buf_size - len, s);
-    return buf;
-}
-
 void skip_spaces(const char **pp)
 {
     const char *p;
@@ -284,38 +308,6 @@ static inline int utoupper(int c)
     if (c >= 'a' && c <= 'z')
         c += 'A' - 'a';
     return c;
-}
-
-int strstart(const char *str, const char *val, const char **ptr)
-{
-    const char *p, *q;
-    p = str;
-    q = val;
-    while (*q != '\0') {
-        if (*p != *q)
-            return 0;
-        p++;
-        q++;
-    }
-    if (ptr)
-        *ptr = p;
-    return 1;
-}
-
-int stristart(const char *str, const char *val, const char **ptr)
-{
-    const char *p, *q;
-    p = str;
-    q = val;
-    while (*q != '\0') {
-        if (utoupper((unsigned char)*p) != utoupper((unsigned char )*q))
-            return 0;
-        p++;
-        q++;
-    }
-    if (ptr)
-        *ptr = p;
-    return 1;
 }
 
 int ustristart(const unsigned int *str, const char *val, const unsigned int **ptr)
@@ -404,6 +396,8 @@ unsigned short keycodes[] = {
     ' ',
     KEY_RET,
     KEY_ESC,
+    KEY_TAB,
+    KEY_SHIFT_TAB,
     KEY_DEFAULT,
 };
 
@@ -415,6 +409,7 @@ const char *keystr[] = {
     "backspace","insert","delete","prior","next",
     "home","end",
     "SPC", "RET", "ESC",
+    "TAB", "S-TAB",
     "default",
 };
 
@@ -454,7 +449,8 @@ int strtokey(const char **pp)
     } else if (p[0] == 'M' && p[1] == '-') { 
         p += 2;
         key = strtokey1(p);
-        if (key >= 'a' && key <= 'z')
+        if ((key >= 'a' && key <= 'z') ||
+            key == KEY_BACKSPACE)
             key = KEY_META(key);
     } else {
         key = strtokey1(p);
@@ -468,14 +464,17 @@ int strtokey(const char **pp)
 void keytostr(char *buf, int buf_size, int key)
 {
     int i;
+    char buf1[32];
+    
     for(i=0;i<sizeof(keycodes)/sizeof(keycodes[0]);i++) {
         if (keycodes[i] == key) {
             pstrcpy(buf, buf_size, keystr[i]);
             return;
         }
     }
-    if (key >= KEY_META(' ') && key <= KEY_META('~')) {
-        snprintf(buf, buf_size, "M-%c", key & 0xff);
+    if (key >= KEY_META(' ') && key <= KEY_META(127)) {
+        keytostr(buf1, sizeof(buf1), key & 0xff);
+        snprintf(buf, buf_size, "M-%s", buf1);
     } else if (key >= 1 && key <= 31) {
         snprintf(buf, buf_size, "C-%c", key + 'a' - 1);
     } else if (key >= KEY_F1 && key <= KEY_F12) {
@@ -655,14 +654,18 @@ int stat (__const char *__path,
 }
 #endif
 
-#if 0
 int get_clock_ms(void)
 {
+#ifdef CONFIG_WIN32
+    struct _timeb tb;
+    _ftime(&tb);
+    return tb.time * 1000 + tb.millitm;
+#else
     struct timeval tv;
     gettimeofday(&tv, NULL);
     return tv.tv_sec * 1000 + (tv.tv_usec / 1000);
-}
 #endif
+}
 
 /* set one string. */
 StringItem *set_string(StringArray *cs, int index, const char *str)
@@ -721,9 +724,11 @@ void set_color(unsigned int *buf, int len, int style)
 
 void css_strtolower(char *buf, int buf_size)
 {
+    int c;
     /* XXX: handle unicode */
     while (*buf) {
-        *buf++ = tolower(*buf);
+        c = tolower(*buf);
+        *buf++ = c;
     }
 }
 

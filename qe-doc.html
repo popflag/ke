@@ -1,6 +1,6 @@
 <HTML>
 <HEAD>
-<!-- Created by texi2html 1.56k from qe-doc.texi on 2 May 2002 -->
+<!-- Created by texi2html 1.56k from qe-doc.texi on 29 January 2003 -->
 
 <TITLE>QEmacs Documentation</TITLE>
 </HEAD>
@@ -54,17 +54,23 @@
 <LI><A NAME="TOC34" HREF="qe-doc.html#SEC34">6.7.4 CSS property support</A>
 </UL>
 <LI><A NAME="TOC35" HREF="qe-doc.html#SEC35">6.8 Graphical DocBook mode</A>
+<LI><A NAME="TOC36" HREF="qe-doc.html#SEC36">6.9 Image mode</A>
+<LI><A NAME="TOC37" HREF="qe-doc.html#SEC37">6.10 Audio Video mode</A>
 </UL>
-<LI><A NAME="TOC36" HREF="qe-doc.html#SEC36">7. Fonts</A>
+<LI><A NAME="TOC38" HREF="qe-doc.html#SEC38">7. Fonts</A>
 <UL>
-<LI><A NAME="TOC37" HREF="qe-doc.html#SEC37">7.1 VT100 display</A>
-<LI><A NAME="TOC38" HREF="qe-doc.html#SEC38">7.2 X11 display</A>
-<LI><A NAME="TOC39" HREF="qe-doc.html#SEC39">7.3 Internal QEmacs fonts</A>
+<LI><A NAME="TOC39" HREF="qe-doc.html#SEC39">7.1 VT100 display</A>
+<LI><A NAME="TOC40" HREF="qe-doc.html#SEC40">7.2 X11 display</A>
+<LI><A NAME="TOC41" HREF="qe-doc.html#SEC41">7.3 Internal QEmacs fonts</A>
 </UL>
-<LI><A NAME="TOC40" HREF="qe-doc.html#SEC40">8. Html2png Tool</A>
+<LI><A NAME="TOC42" HREF="qe-doc.html#SEC42">8. Html2png Tool</A>
 <UL>
-<LI><A NAME="TOC41" HREF="qe-doc.html#SEC41">8.1 Introduction</A>
-<LI><A NAME="TOC42" HREF="qe-doc.html#SEC42">8.2 Invocation</A>
+<LI><A NAME="TOC43" HREF="qe-doc.html#SEC43">8.1 Introduction</A>
+<LI><A NAME="TOC44" HREF="qe-doc.html#SEC44">8.2 Invocation</A>
+</UL>
+<LI><A NAME="TOC45" HREF="qe-doc.html#SEC45">9. Developper's Guide</A>
+<UL>
+<LI><A NAME="TOC46" HREF="qe-doc.html#SEC46">9.1 Plugins</A>
 </UL>
 </UL>
 <P><HR><P>
@@ -397,7 +403,7 @@ Set a global key binding to a command.
 <DT><CODE>set_system_font(family, system_fonts)</CODE>
 <DD>
 (X11) Maps a system font to a QEmacs font family. Multiple fonts can be
-given as fallback (See section <A HREF="qe-doc.html#SEC36">7. Fonts</A>).
+given as fallback (See section <A HREF="qe-doc.html#SEC38">7. Fonts</A>).
 
 <DT><CODE>set_style(stylename, css_property, css_value)</CODE>
 <DD>
@@ -460,7 +466,7 @@ offset.
 
 <P>
 The command <CODE>convert-buffer-file-coding-system</CODE> can be used to
-convert the buffer &#60;i&#62;content&#60;/i&#62; to another charset.
+convert the buffer <EM>content</EM> to another charset.
 
 
 
@@ -475,7 +481,7 @@ the default one with 'C-\'.
 
 <P>
 The input methods are currently stored in the resource file <TT>`kmaps'</TT>.
-They are extracted from the &#60;i&#62;Yudit&#60;/i&#62; editor keyboard maps.
+They are extracted from the <EM>Yudit</EM> editor keyboard maps.
 
 
 
@@ -509,7 +515,7 @@ the way.
 <P>
 The resource file <TT>`ligatures'</TT> contains all the standard Unicode rules
 to handle character modifiers such as accents. It means that even if your
-dont does not support the Unicode character modifiers, QEmacs will do its
+font does not support the Unicode character modifiers, QEmacs will do its
 best to handle them.
 
 
@@ -547,7 +553,7 @@ The ascii mode (<KBD>M-x ascii-mode</KBD>) only shows the ascii column.
 
 <P>
 The unihex mode (<KBD>M-x unihex-mode</KBD>) shows both the unicode and
-glyph associated to each &#60;i&#62;character&#60;/i&#62; of the buffer by using the current
+glyph associated to each <EM>character</EM> of the buffer by using the current
 buffer charset.
 
 
@@ -652,14 +658,17 @@ The XML/HTML/CSS2 renderer has the following features:
 
 <H3><A NAME="SEC33" HREF="qe-doc.html#TOC33">6.7.3 Known limitations</A></H3>
 
-<P>
-&#60;UL&#62;
-&#60;LI&#62; Cannot load external resources (e.g. style sheets) from other files.
-&#60;LI&#62; No image handling (only a rectangle with 'ALT' name is drawn).
-&#60;LI&#62; No javascript.
-&#60;LI&#62; No frames.
-&#60;/UL&#62;
 
+<UL>
+<LI>Cannot load external resources (e.g. style sheets) from other files.
+
+<LI>No image handling (only a rectangle with 'ALT' name is drawn).
+
+<LI>No javascript.
+
+<LI>No frames.
+
+</UL>
 
 
 
@@ -947,11 +956,71 @@ mode. It is activated by <SAMP>`M-x docbook-mode'</SAMP>.
 
 
 
-<H1><A NAME="SEC36" HREF="qe-doc.html#TOC36">7. Fonts</A></H1>
+<H2><A NAME="SEC36" HREF="qe-doc.html#TOC36">6.9 Image mode</A></H2>
+
+<P>
+When compiling qemacs with FFmpeg support (<A HREF="http://ffmpeg.org">http://ffmpeg.org</A>), images can be viewed. The
+current implementation is only handle pnm images. 
+
+
+<P>
+Available commands:
+
+
+<DL COMPACT>
+
+<DT><CODE>t</CODE>
+<DD>
+Rotate right image by 90 degrees.
+</DL>
 
 
 
-<H2><A NAME="SEC37" HREF="qe-doc.html#TOC37">7.1 VT100 display</A></H2>
+<H2><A NAME="SEC37" HREF="qe-doc.html#TOC37">6.10 Audio Video mode</A></H2>
+
+<P>
+When compiling qemacs with FFmpeg support (<A HREF="http://ffmpeg.org">http://ffmpeg.org</A>) ,
+video and audio files can be viewed. The X11 Xvideo extensions is used
+if available for faster YUV rendering.
+
+
+<P>
+Audio only files are also rendered. The waveform is displayed at the
+same time.
+
+
+<P>
+No editing commands will be supported in that mode. Saving is
+desactivated.
+
+
+
+
+<H1><A NAME="SEC38" HREF="qe-doc.html#TOC38">7. Fonts</A></H1>
+
+
+
+<H2><A NAME="SEC39" HREF="qe-doc.html#TOC39">7.1 VT100 display</A></H2>
+
+<P>
+In order to display Unicode characters, you must have a recent xterm
+from XFree version greater than 4.0.1.
+
+
+<P>
+As a short test, you can launch xterm with the following options to
+select UTF8 charset and a unicode fixed X11 font:
+
+<PRE>
+xterm -u8 -fn -misc-fixed-medium-r-normal--18-120-100-100-c-90-iso10646-1
+</PRE>
+
+<P>
+Then look at the qemacs TestPage in VT100 mode:
+
+<PRE>
+qe -nw tests/TestPage.txt
+</PRE>
 
 <P>
 If you are using latin scripts, you can use any fixed font in any
@@ -970,7 +1039,7 @@ usually included in the linux distributions. You can find it at
 
 
 
-<H2><A NAME="SEC38" HREF="qe-doc.html#TOC38">7.2 X11 display</A></H2>
+<H2><A NAME="SEC40" HREF="qe-doc.html#TOC40">7.2 X11 display</A></H2>
 
 <P>
 QEmacs knows three basic font families:
@@ -980,7 +1049,7 @@ QEmacs knows three basic font families:
 <UL>
 <LI><SAMP>`sans'</SAMP> for sans serif fonts.
 
-<LI><SAMP>`serif'</SAMP> for sans sans serif fonts.
+<LI><SAMP>`serif'</SAMP> for serif fonts.
 
 <LI><SAMP>`fixed'</SAMP> for fixed or monospace fonts.
 
@@ -1008,7 +1077,7 @@ fonts which are used as principal font and fallback fonts.
 
 
 
-<H2><A NAME="SEC39" HREF="qe-doc.html#TOC39">7.3 Internal QEmacs fonts</A></H2>
+<H2><A NAME="SEC41" HREF="qe-doc.html#TOC41">7.3 Internal QEmacs fonts</A></H2>
 
 <P>
 In the tool <SAMP>`html2png'</SAMP>, QEmacs uses internal fonts which are the
@@ -1018,11 +1087,11 @@ are highly compressed in the <EM>FBF</EM> font format.
 
 
 
-<H1><A NAME="SEC40" HREF="qe-doc.html#TOC40">8. Html2png Tool</A></H1>
+<H1><A NAME="SEC42" HREF="qe-doc.html#TOC42">8. Html2png Tool</A></H1>
 
 
 
-<H2><A NAME="SEC41" HREF="qe-doc.html#TOC41">8.1 Introduction</A></H2>
+<H2><A NAME="SEC43" HREF="qe-doc.html#TOC43">8.1 Introduction</A></H2>
 
 <P>
 Html2png is a standalone HTML/XML/CSS2 renderer based on the QEmacs
@@ -1049,7 +1118,7 @@ Hangul.
 
 
 
-<H2><A NAME="SEC42" HREF="qe-doc.html#TOC42">8.2 Invocation</A></H2>
+<H2><A NAME="SEC44" HREF="qe-doc.html#TOC44">8.2 Invocation</A></H2>
 
 
 <PRE>
@@ -1075,8 +1144,28 @@ set the default charset (default='8859-1'). Use -f ? to list supported charsets.
 set the output filename (default='a.png')
 </DL>
 
+
+
+<H1><A NAME="SEC45" HREF="qe-doc.html#TOC45">9. Developper's Guide</A></H1>
+
+
+
+<H2><A NAME="SEC46" HREF="qe-doc.html#TOC46">9.1 Plugins</A></H2>
+
+<P>
+You can use the example in <TT>`plugin-example/'</TT> to develop dynamically
+linked qemacs plugins (aka modules).
+
+
+<P>
+Plugins can add any dynamic resource qemacs supports (modes, key
+bindings, ...). A plugin can be either statically linked or
+dynamically linked. Most of qemacs features are in fact statically
+linked plugins.
+
+
 <P><HR><P>
-This document was generated on 2 May 2002 using
+This document was generated on 29 January 2003 using
 <A HREF="http://wwwinfo.cern.ch/dis/texi2html/">texi2html</A>&nbsp;1.56k.
 </BODY>
 </HTML>

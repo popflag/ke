@@ -4218,15 +4218,14 @@ int css_get_offset_pos(CSSContext *s, CSSBox *box, int xc, int dir)
 
     assert (box->content_type == CSS_CONTENT_TYPE_BUFFER);
     props = box->props;
-    
+
     /* get the text and get the cursor position */
     len = box_get_text(s, line_buf, MAX_LINE_SIZE, offsets, box);
     len = unicode_to_glyphs(glyphs, char_to_glyph_pos, MAX_LINE_SIZE, 
                             line_buf, len, box->embedding_level & 1);
-        
-    /* XXX: store font properties in box */
+
     font = css_select_font(s->screen, props);
-        
+
     dmin = MAXINT;
     x = 0;
     posc = -1;

@@ -53,7 +53,7 @@ static int hex_display(EditState *s, DisplayState *ds, int offset)
                 eb_read(s->b, offset + j, &b, 1);
                 display_printhex(ds, offset1, offset1 + 1, b, 2);
             } else {
-                if (s->hex_mode && !eof) {
+                if (!eof) {
                     eof = 1;
                 } else {
                     offset1 = -2;
@@ -71,11 +71,9 @@ static int hex_display(EditState *s, DisplayState *ds, int offset)
         offset1 = offset + j;
         if (j < len) {
             eb_read(s->b, offset + j, &b, 1);
-            if (s->hex_mode)
-                offset1 = -2;
         } else {
             b = ' ';
-            if (!s->hex_mode && !eof) {
+            if (!eof) {
                 eof = 1;
             } else {
                 offset1 = -2;
@@ -94,13 +92,6 @@ static int hex_display(EditState *s, DisplayState *ds, int offset)
 
 void do_goto_byte(EditState *s, int offset)
 {
-    char buf[64];
-    
-    if (offset == NO_ARG) {
-        if (edit_line(buf, sizeof(buf), NULL, "Goto byte: ", NULL, NULL) <= 0)
-            return;
-        offset = strtol(buf, NULL, 0);
-    }
     if (offset < 0 || offset >= s->b->total_size)
         return;
     s->offset = offset;
@@ -108,13 +99,6 @@ void do_goto_byte(EditState *s, int offset)
 
 void do_set_width(EditState *s, int w)
 {
-    char buf[64];
-
-    if (w == -1) {
-        if (edit_line(buf, sizeof(buf), NULL, "Width: ", NULL, NULL) <= 0)
-            return;
-        w = strtol(buf, NULL, 0);
-    }
     if (w >= 1) {
         s->disp_width = w;
         s->offset_top = s->mode->text_backward_offset(s, s->offset_top);
@@ -139,8 +123,8 @@ void do_toggle_hex(EditState *s)
 static CmdDef hex_commands[] = {
     CMD1( KEY_NONE, KEY_NONE, "decrease-width", do_incr_width, -1)
     CMD1( KEY_NONE, KEY_NONE, "increase-width", do_incr_width, 1)
-    CMD1( KEY_NONE, KEY_NONE, "set-width", do_set_width, -1)
-    CMDi( KEY_NONE, KEY_NONE, "goto-byte", do_goto_byte)
+    CMD( KEY_NONE, KEY_NONE, "set-width\0i{Width: }", do_set_width)
+    CMD( KEY_NONE, KEY_NONE, "goto-byte\0i{Goto byte: }", do_goto_byte)
     CMD0( KEY_NONE, KEY_NONE, "toggle-hex", do_toggle_hex)
     CMD_DEF_END,
 };
@@ -188,7 +172,8 @@ int detect_binary(const unsigned char *buf, int size)
 
     for (i = 0; i < size; i++) {
         c = buf[i];
-	if (c < 32 && (c != '\r' && c != '\n' && c != '\t' && c != '\e'))
+	if (c < 32 && 
+            (c != '\r' && c != '\n' && c != '\t' && c != '\e' && c!= '\b'))
 	    return 1;
     }
     return 0;
@@ -292,6 +277,21 @@ void hex_write_char(EditState *s, int key)
     }
 }
 
+void hex_mode_line(EditState *s, char *buf, int buf_size)
+{
+    char *q;
+    int percent;
+
+    basic_mode_line(s, buf, buf_size, '-');
+    q = buf + strlen(buf);
+    q += sprintf(q, "0x%x--0x%x", 
+                 s->offset, s->b->total_size);
+    percent = 0;
+    if (s->b->total_size > 0)
+        percent = (s->offset * 100) / s->b->total_size;
+    q += sprintf(q, "--%d%%", percent);
+}
+
 ModeDef ascii_mode = { 
     "ascii", 
     instance_size: 0,
@@ -308,6 +308,7 @@ ModeDef ascii_mode = {
     scroll_up_down: text_scroll_up_down,
     write_char: text_write_char,
     mouse_goto: text_mouse_goto,
+    mode_line: hex_mode_line,
 };
 
 ModeDef hex_mode = {
@@ -326,6 +327,7 @@ ModeDef hex_mode = {
     scroll_up_down: text_scroll_up_down,
     write_char: hex_write_char,
     mouse_goto: text_mouse_goto,
+    mode_line: hex_mode_line,
 };
 
 static int hex_init(void)
@@ -340,7 +342,8 @@ static int hex_init(void)
     /* additionnal mode specific keys */
     qe_register_binding(KEY_CTRL_LEFT, "decrease-width", "ascii|hex");
     qe_register_binding(KEY_CTRL_RIGHT, "increase-width", "ascii|hex");
-    qe_register_binding(KEY_CTRL('i'), "toggle-hex", "hex");
+    qe_register_binding(KEY_TAB, "toggle-hex", "hex");
+    qe_register_binding(KEY_SHIFT_TAB, "toggle-hex", "hex");
     
     return 0;
 }

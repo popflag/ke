@@ -291,7 +291,7 @@ Unicode values of each character in your file with the associated byte
 offset.
 
 The command @code{convert-buffer-file-coding-system} can be used to
-convert the buffer <i>content</i> to another charset.
+convert the buffer @emph{content} to another charset.
 
 @section Input methods
 
@@ -300,7 +300,7 @@ The current input method can be changed with @kbd{C-x RET \}
 the default one with 'C-\'. 
 
 The input methods are currently stored in the resource file @file{kmaps}.
-They are extracted from the <i>Yudit</i> editor keyboard maps.
+They are extracted from the @emph{Yudit} editor keyboard maps.
 
 @section Bidirectional editing
 
@@ -320,7 +320,7 @@ the way.
 
 The resource file @file{ligatures} contains all the standard Unicode rules
 to handle character modifiers such as accents. It means that even if your
-dont does not support the Unicode character modifiers, QEmacs will do its
+font does not support the Unicode character modifiers, QEmacs will do its
 best to handle them.
 
 @chapter Editing Modes
@@ -343,7 +343,7 @@ with 'TAB'.
 The ascii mode (@kbd{M-x ascii-mode}) only shows the ascii column.
 
 The unihex mode (@kbd{M-x unihex-mode}) shows both the unicode and
-glyph associated to each <i>character</i> of the buffer by using the current
+glyph associated to each @emph{character} of the buffer by using the current
 buffer charset.
 
 You can change the line width in these modes with 'C-left' and 'C-right'.
@@ -405,12 +405,12 @@ The XML/HTML/CSS2 renderer has the following features:
 
 @subsection Known limitations
 
-<UL>
-<LI> Cannot load external resources (e.g. style sheets) from other files.
-<LI> No image handling (only a rectangle with 'ALT' name is drawn).
-<LI> No javascript.
-<LI> No frames.
-</UL>
+@itemize
+@item Cannot load external resources (e.g. style sheets) from other files.
+@item No image handling (only a rectangle with 'ALT' name is drawn).
+@item No javascript.
+@item No frames.
+@end itemize
 
 @subsection CSS property support
 
@@ -678,10 +678,48 @@ The following properties are completely unsupported:
 This mode simply uses a different default style sheet from the HTML/CSS2
 mode. It is activated by @samp{M-x docbook-mode}.
 
+@section Image mode
+
+When compiling qemacs with FFmpeg support (@url{http://ffmpeg.org}), images can be viewed. The
+current implementation is only handle pnm images. 
+
+Available commands:
+
+@table @code
+@item t 
+Rotate right image by 90 degrees.
+@end table
+
+@section Audio Video mode
+
+When compiling qemacs with FFmpeg support (@url{http://ffmpeg.org}) ,
+video and audio files can be viewed. The X11 Xvideo extensions is used
+if available for faster YUV rendering.
+
+Audio only files are also rendered. The waveform is displayed at the
+same time.
+
+No editing commands will be supported in that mode. Saving is
+desactivated.
+
 @node fonts
 @chapter Fonts
 
 @section VT100 display
+
+In order to display Unicode characters, you must have a recent xterm
+from XFree version greater than 4.0.1.
+
+As a short test, you can launch xterm with the following options to
+select UTF8 charset and a unicode fixed X11 font:
+@example
+xterm -u8 -fn -misc-fixed-medium-r-normal--18-120-100-100-c-90-iso10646-1
+@end example
+
+Then look at the qemacs TestPage in VT100 mode:
+@example
+qe -nw tests/TestPage.txt
+@end example
 
 If you are using latin scripts, you can use any fixed font in any
 terminal. Otherwise, if you use ideograms or other non latin scripts,
@@ -700,7 +738,7 @@ QEmacs knows three basic font families:
 
 @itemize 
 @item @samp{sans} for sans serif fonts.
-@item @samp{serif} for sans sans serif fonts.
+@item @samp{serif} for serif fonts.
 @item @samp{fixed} for fixed or monospace fonts.
 @end itemize
 
@@ -763,5 +801,17 @@ set the default charset (default='8859-1'). Use -f ? to list supported charsets.
 @item -o outfile
 set the output filename (default='a.png')
 @end table
+
+@chapter Developper's Guide
+
+@section Plugins
+
+You can use the example in @file{plugin-example/} to develop dynamically
+linked qemacs plugins (aka modules).
+
+Plugins can add any dynamic resource qemacs supports (modes, key
+bindings, ...). A plugin can be either statically linked or
+dynamically linked. Most of qemacs features are in fact statically
+linked plugins.
 
 @bye

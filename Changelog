@@ -1,3 +1,18 @@
+version 0.3pre13:
+
+- added FFmpeg based image and audio-video modes.
+- added FFmpeg based configure script.
+- added C-o, M-d, M-backspace, C-g for minibuffer exit and space for
+  completion in minibuffer (thanks to Leigh L. Klotz).
+- 'Busy' state is indicated with a 'B' in status (-B:--).
+- when installing, 'qemacs' is standard name, and 'qe' is a link.
+- added custom configure script.
+- added emacs-like quit confirmation (ask to save each file).
+- added S-TAB key.
+- fixed shell bug if multiple window (tab_size must be set to 8).
+- added [down|up]case-[word|region] commands.
+- added HebrewIsraeli keymap
+
 version 0.3pre12:
 
 - added C-x C-x.

@@ -133,11 +133,7 @@ static int get_time(void)
 
 static int html_test_abort(void *opaque)
 {
-    if (fast_test_event_poll_flag) {
-        fast_test_event_poll_flag = 0;
-        return qe_idle_poll();
-    }
-    return 0;
+    return is_user_input_pending();
 }
 
 static void html_display(EditState *s)

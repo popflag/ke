@@ -31,7 +31,7 @@ static int subst1_count = 0;
 static int ligature2_count = 0;
 
 /* XXX: eof ? */
-static int get_be16(FILE *f)
+static int uni_get_be16(FILE *f)
 {
     int v;
     v = fgetc(f) << 8;
@@ -48,7 +48,7 @@ static unsigned short *read_array_be16(FILE *f, int n)
     if (!tab) 
         return NULL;
     for(i=0;i<n;i++) {
-        tab[i] = get_be16(f);
+        tab[i] = uni_get_be16(f);
     }
     return tab;
 }
@@ -69,9 +69,9 @@ void load_ligatures(void)
         memcmp(buf, "liga", 4) != 0) 
         goto fail;
 
-    subst1_count = get_be16(f);
-    ligature2_count = get_be16(f);
-    long_count = get_be16(f);
+    subst1_count = uni_get_be16(f);
+    ligature2_count = uni_get_be16(f);
+    long_count = uni_get_be16(f);
 
     subst1 = read_array_be16(f, subst1_count * 2);
     if (!subst1) 

@@ -60,6 +60,7 @@ typedef struct TTYState {
 
 static void tty_resize(int sig);
 static void term_exit(void);
+static void tty_read_handler(void *opaque);
 
 static struct TTYState tty_state;
 static QEditScreen *tty_screen;
@@ -117,6 +118,8 @@ static int term_init(QEditScreen *s, int w, int h)
     sigaction(SIGWINCH, &sig, NULL);
     fcntl(0, F_SETFL, O_NONBLOCK);
 
+    set_read_handler(0, tty_read_handler, s);
+
     tty_resize(0);
     return 0;
 }
@@ -173,101 +176,104 @@ static void term_cursor_at(QEditScreen *s, int x1, int y1, int w, int h)
     ts->cursor_y = y1;
 }
 
-static int term_get_key(QEditScreen *s, QEPollData *pd, QEEvent *ev)
+static int term_is_user_input_pending(QEditScreen *s)
 {
+    fd_set rfds;
+    struct timeval tv;
+    
+    tv.tv_sec = 0;
+    tv.tv_usec = 0;
+    FD_ZERO(&rfds);
+    FD_SET(0, &rfds);
+    if (select(1, &rfds, NULL, NULL, &tv) > 0)
+        return 1;
+    else
+        return 0;
+}
+
+static void tty_read_handler(void *opaque)
+{
+    QEditScreen *s = opaque;
     TTYState *ts = s->private;
     int ch;
+    QEEvent ev1, *ev = &ev1;
 
-    if (!ev) {
-        fd_set rfds;
-        struct timeval tv;
+    if (read(0, ts->buf + ts->utf8_index, 1) != 1)
+        return;
 
-        /* poll only */
-        tv.tv_sec = 0;
-        tv.tv_usec = 0;
-        FD_ZERO(&rfds);
-        FD_SET(0, &rfds);
-        return select(1, &rfds, NULL, NULL, &tv) > 0;
-    }
-
-    for(;;) {
-        if (read(0, ts->buf + ts->utf8_index, 1) != 1) {
-            poll_add_fd(pd, 0, QE_POLLIN);
-            return 0;
+    /* charset handling */
+    if (s->charset == &charset_utf8) {
+        if (ts->utf8_state == 0) {
+            const char *p;
+            p = ts->buf;
+            ch = utf8_decode(&p);
+        } else {
+            ts->utf8_state = utf8_length[ts->buf[0]] - 1;
+            ts->utf8_index = 0;
+            return;
         }
-
-        /* charset handling */
-        if (s->charset == &charset_utf8) {
-            if (ts->utf8_state == 0) {
-                const char *p;
-                p = ts->buf;
-                ch = utf8_decode(&p);
-            } else {
-                ts->utf8_state = utf8_length[ts->buf[0]] - 1;
-                ts->utf8_index = 0;
-                continue;
+    } else {
+        ch = ts->buf[0];
+    }
+        
+    switch(ts->input_state) {
+    case IS_NORM:
+        if (ch == '\033')
+            ts->input_state = IS_ESC;
+        else
+            goto the_end;
+        break;
+    case IS_ESC:
+        if (ch == '[') {
+            ts->input_state = IS_CSI;
+            ts->input_param = 0;
+        } else if (ch == 'O') {
+            ts->input_state = IS_ESC2;
+        } else {
+            ch = KEY_META(ch);
+            ts->input_state = IS_NORM;
+            goto the_end;
+        }
+        break;
+    case IS_CSI:
+        if (!isdigit(ch)) {
+            ts->input_state = IS_NORM;
+            switch(ch) {
+            case '~':
+                ch = KEY_ESC1(ts->input_param);
+                goto the_end;
+            case 'H':
+                ch = KEY_HOME;
+                goto the_end;
+            case 'F':
+                ch = KEY_END;
+                goto the_end;
+            case 'Z':
+                ch = KEY_SHIFT_TAB;
+                goto the_end;
+            default:
+                /* xterm CTRL-arrows */
+                if (ts->input_param == 5 && ch >= 'A' && ch <= 'D')
+                    ch += 'a' - 'A';
+                ch = KEY_ESC1(ch);
+                goto the_end;
             }
         } else {
-            ch = ts->buf[0];
+            ts->input_param = ts->input_param * 10 + ch - '0';
         }
-        
-        switch(ts->input_state) {
-        case IS_NORM:
-            if (ch == '\033')
-                ts->input_state = IS_ESC;
-            else
-                goto the_end;
-            break;
-        case IS_ESC:
-            if (ch == '[') {
-                ts->input_state = IS_CSI;
-                ts->input_param = 0;
-            } else if (ch == 'O') {
-                ts->input_state = IS_ESC2;
-            } else {
-                ch = KEY_META(ch);
-                ts->input_state = IS_NORM;
-                goto the_end;
-            }
-            break;
-        case IS_CSI:
-            if (!isdigit(ch)) {
-                ts->input_state = IS_NORM;
-                switch(ch) {
-                case '~':
-                    ch = KEY_ESC1(ts->input_param);
-                    goto the_end;
-                case 'H':
-                    ch = KEY_HOME;
-                    goto the_end;
-                case 'F':
-                    ch = KEY_END;
-                    goto the_end;
-                default:
-                    /* xterm CTRL-arrows */
-                    if (ts->input_param == 5 && ch >= 'A' && ch <= 'D')
-                        ch += 'a' - 'A';
-                    ch = KEY_ESC1(ch);
-                    goto the_end;
-                }
-            } else {
-                ts->input_param = ts->input_param * 10 + ch - '0';
-            }
-            break;
-        case IS_ESC2:
-            /* xterm fn */
-            ts->input_state = IS_NORM;
-            if (ch >= 'P' && ch <= 'S') {
-                ch = KEY_F1 + ch - 'P';
-                goto the_end;
-            }
-            break;
+        break;
+    case IS_ESC2:
+        /* xterm fn */
+        ts->input_state = IS_NORM;
+        if (ch >= 'P' && ch <= 'S') {
+            ch = KEY_F1 + ch - 'P';
+        the_end:
+            ev->key_event.type = QE_KEY_EVENT;
+            ev->key_event.key = ch;
+            qe_handle_event(ev);
         }
+        break;
     }
- the_end:
-    ev->key_event.type = QE_KEY_EVENT;
-    ev->key_event.key = ch;
-    return 1;
 }
 
 static inline int color_dist(unsigned int c1, unsigned c2)
@@ -528,7 +534,7 @@ static QEDisplay tty_dpy = {
     term_close,
     term_cursor_at,
     term_flush,
-    term_get_key,
+    term_is_user_input_pending,
     term_fill_rectangle,
     term_open_font,
     term_close_font,

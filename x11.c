@@ -1,6 +1,6 @@
 /*
  * X11 handling for QEmacs
- * Copyright (c) 2000, 2001 Fabrice Bellard.
+ * Copyright (c) 2000, 2001, 2002, 2003 Fabrice Bellard.
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -16,10 +16,8 @@
  * License along with this library; if not, write to the Free Software
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
-#include <stdlib.h>
-#include <stdio.h>
-#include <stdarg.h>
-#include <string.h>
+#include "qe.h"
+
 #include <unistd.h>
 #include <fcntl.h>
 #include <ctype.h>
@@ -28,23 +26,26 @@
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
 #include <X11/Xatom.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <X11/extensions/XShm.h>
 #ifdef CONFIG_XFT
 #include <X11/extensions/Xrender.h>
 #include <X11/Xft/Xft.h>
 #endif
+#ifdef CONFIG_XV
+#include <X11/extensions/Xv.h>
+#include <X11/extensions/Xvlib.h>
+#endif
 
-#include "qe.h"
+//#define CONFIG_DOUBLE_BUFFER
 
 /* NOTE: XFT code is currently broken */
 
-//#define FBFTEST
-
-#ifdef FBFTEST
-#include "fbfrender.h"
-#endif
-
 static QEFont *term_open_font(QEditScreen *s, int style, int size);
 static void term_close_font(QEditScreen *s, QEFont *font);
+static void xv_init(QEditScreen *s);
+static void x11_handle_event(void *opaque);
 
 static Display *display;
 static int xscreen;
@@ -55,18 +56,23 @@ static int event_mask;
 static XIM xim; /* X11 input method */
 static XIC xic; /* X11 input context */
 static Pixmap dbuffer;
+static int shm_use;
 #ifdef CONFIG_XFT
 static XftDraw		*renderDraw;
 #endif
-#ifdef FBFTEST
-static GC gc_glyph;
+#ifdef CONFIG_XV
+static unsigned int xv_nb_formats, xv_nb_adaptors, xv_port, xv_format, xv_open_count;
+static XvAdaptorInfo *xv_ai;
+static XvImageFormatValues *xv_fo;
 #endif
 
+#ifdef CONFIG_DOUBLE_BUFFER
 /* update region to speed up double buffer flush */
 #define UPDATE_MAX_REGIONS 3
 #define UPDATE_DMIN 64
 static int update_nb;
 static CSSRect update_rects[UPDATE_MAX_REGIONS];
+#endif
 
 extern QEDisplay x11_dpy;
 static int visual_depth;
@@ -87,6 +93,7 @@ const char *default_x11_fonts[NB_FONT_FAMILIES] = {
     
 static int font_ptsize = 0;
 
+#ifdef CONFIG_DOUBLE_BUFFER
 static void update_reset(void)
 {
     int i;
@@ -146,6 +153,12 @@ static void update_rect(int x1, int y1, int x2, int y2)
     }
 }
 
+#else
+static inline void update_rect(int x1, int y1, int x2, int y2)
+{
+}
+#endif
+
 static int term_probe(void)
 {
     char *dpy;
@@ -166,7 +179,7 @@ static int term_init(QEditScreen *s, int w, int h)
     XSizeHints hint;
     int xsize, ysize;
     XSetWindowAttributes xwa;
-    int font_xsize, font_ysize;
+    int font_xsize, font_ysize, fd;
     unsigned int fg, bg;
     const char *p;
     QEFont *font;
@@ -298,23 +311,118 @@ static int term_init(QEditScreen *s, int w, int h)
     gc_pixmap = XCreateGC(display, window, 0, NULL);
     gc_val.graphics_exposures = 0;
     XChangeGC(display, gc_pixmap, GCGraphicsExposures, &gc_val);
+    XSetForeground(display, gc, BlackPixel(display, xscreen));
+#ifdef CONFIG_DOUBLE_BUFFER
     dbuffer = XCreatePixmap(display, window, xsize, ysize, attr.depth);
     /* erase pixmap */
-    XSetForeground(display, gc, BlackPixel(display, xscreen));
     XFillRectangle(display, dbuffer, gc, 
                    0, 0, xsize, ysize);
     update_reset();
-#ifdef FBFTEST
-    gc_glyph = XCreateGC(display, window, 0, NULL);
-    XSetFillStyle(display, gc_glyph, FillStippled);
-    fbf_render_init(".");
+#else
+    dbuffer = window;
 #endif
+
+    /* shm extension usable ? */
+    {
+        const char *p;
+        int is_local;
+        
+        p = XDisplayName(display_str);
+        strstart(p, "unix:", &p);
+        strstart(p, "localhost:", &p);
+        is_local = (*p == ':');
+        shm_use = 0;
+        if (is_local && XShmQueryExtension(display))
+            shm_use = 1;
+    }
+    /* compute bitmap format */
+    switch(visual_depth) {
+    case 15:
+        s->bitmap_format = QEBITMAP_FORMAT_RGB555;
+        break;
+    default:
+    case 16:
+        s->bitmap_format = QEBITMAP_FORMAT_RGB565;
+        break;
+    case 24:
+        s->bitmap_format = QEBITMAP_FORMAT_RGB24;
+        break;
+    case 32:
+        s->bitmap_format = QEBITMAP_FORMAT_RGBA32;
+        break;
+    }
+    s->video_format = s->bitmap_format;
+
+#ifdef CONFIG_XV
+    xv_init(s);
+#endif
+    fd = ConnectionNumber(display);
+    
+    set_read_handler(fd, x11_handle_event, s);
     return 0;
 }
 
+#ifdef CONFIG_XV
+static void xv_init(QEditScreen *s)
+{
+    int i;
+    XvPortID xv_p;
+
+    xv_port = 0; /* zero means no XV port found */
+    if (XvQueryAdaptors(display,
+                        DefaultRootWindow(display), 
+                        &xv_nb_adaptors, &xv_ai) != Success)
+        return;
+
+    for (i = 0; i < xv_nb_adaptors; i++) {
+        if ((xv_ai[i].type & XvInputMask) && 
+            (xv_ai[i].type & XvImageMask)) {
+            for (xv_p = xv_ai[i].base_id; 
+                 xv_p < xv_ai[i].base_id + xv_ai[i].num_ports; 
+                 xv_p++) {
+                if (!XvGrabPort(display, xv_p, CurrentTime)) {
+                    xv_port = xv_p;
+                    goto found;
+                }
+            }
+        }
+    }
+    return;
+ found:
+    
+    xv_fo = XvListImageFormats(display, xv_port, &xv_nb_formats);
+    for(i = 0; i < xv_nb_formats; i++) {
+        XvImageFormatValues *fo = &xv_fo[i];
+#if 0
+        printf("Xvideo image format: 0x%x (%c%c%c%c) %s\n", 
+               fo->id, 
+               (fo->id) & 0xff,
+               (fo->id >> 8) & 0xff,
+               (fo->id >> 16) & 0xff,
+               (fo->id >> 24) & 0xff,
+               (fo->format == XvPacked) ? "packed" : "planar");
+#endif
+        /* search YUV420P format */
+        if (fo->id == 0x32315659 && fo->format == XvPlanar) {
+            xv_format = fo->id;
+            break;
+        }
+    }
+    /* if no format found, then release port */
+    if (i == xv_nb_formats) {
+        XvUngrabPort(display, xv_p, CurrentTime);
+        xv_port = 0;
+    } else {
+        s->video_format = QEBITMAP_FORMAT_YUV420P;
+    }
+}
+#endif
+
 static void term_close(QEditScreen *s)
 {
+#ifdef CONFIG_DOUBLE_BUFFER
     XFreePixmap(display, dbuffer);
+#endif
     XCloseDisplay(display);
 }
 
@@ -322,9 +430,11 @@ static void term_resize(QEditScreen *s, int w, int h)
 {
     s->width = w;
     s->height = h;
+#ifdef CONFIG_DOUBLE_BUFFER
     /* resize double buffer */
     XFreePixmap(display, dbuffer);
     dbuffer = XCreatePixmap(display, window, w, h, attr.depth);
+#endif
 }
                 
 static unsigned long get_x11_color(QEColor color)
@@ -855,6 +965,7 @@ static void term_set_clip(QEditScreen *s,
 
 static void term_flush(QEditScreen *s)
 {
+#ifdef CONFIG_DOUBLE_BUFFER
     CSSRect *r;
     int i, w, h;
 
@@ -881,7 +992,11 @@ static void term_flush(QEditScreen *s)
         }
         r++;
     }
+#endif
+    XFlush(display);
+#ifdef CONFIG_DOUBLE_BUFFER
     update_reset();
+#endif
 }
 
 static void term_selection_activate(QEditScreen *s)
@@ -1002,277 +1117,516 @@ static void selection_send(XSelectionRequestEvent *rq)
     XSendEvent (display, rq->requestor, False, 0, &ev);
 }
 
-/* get_key returns an unicode key. Special codes are used for function
-   keys */
-static int get_unicode_key(QEditScreen *s, QEPollData *pd, QEEvent *ev)
+/* fast test to see if the user pressed a key or a mouse button */
+static int x11_is_user_input_pending(QEditScreen *s)
 {
+    XEvent xev;
+
+    if (XCheckMaskEvent(display, KeyPressMask | ButtonPressMask, &xev)) {
+        XPutBackEvent(display, &xev);
+        return 1;
+    } else {
+        return 0;
+    }
+}
+
+/* called when an X event happens. dispatch events to qe_handle_event() */
+static void x11_handle_event(void *opaque)
+{
+    QEditScreen *s = opaque;
     unsigned char buf[16];
     XEvent xev;
     KeySym keysym;
-    int shift, ctrl, meta, len, key, fd;
+    int shift, ctrl, meta, len, key;
+    QEEvent ev1, *ev = &ev1;
 
-    if (!ev)
-        return XPending(display);
-
-    for(;;) {
-        if (!XPending(display)) {
-            /* no event available */
-            fd = ConnectionNumber(display);
-            poll_add_fd(pd, fd, QE_POLLIN);
-            return 0;
+    if (!XPending(display))
+        return;
+    XNextEvent(display, &xev);
+    switch(xev.type) {
+    case ConfigureNotify:
+        {
+            int w, h;
+            w = xev.xconfigure.width;
+            h = xev.xconfigure.height;
+            term_resize(s, w, h);
+            goto expose_event;
         }
-        XNextEvent(display, &xev);
-        switch(xev.type) {
-        case ConfigureNotify:
-            {
-                int w, h;
-                w = xev.xconfigure.width;
-                h = xev.xconfigure.height;
-                term_resize(s, w, h);
-                goto expose_event;
-            }
-        case Expose:
-        expose_event:
-            ev->expose_event.type = QE_EXPOSE_EVENT;
-            return 1;
+    case Expose:
+    expose_event:
+    ev->expose_event.type = QE_EXPOSE_EVENT;
+    qe_handle_event(ev);
+    break;
             
-        case ButtonPress:
-        case ButtonRelease:
-            {
-                XButtonEvent *xe = (XButtonEvent *)&xev;
-                if (xev.type == ButtonPress)
-                    ev->button_event.type = QE_BUTTON_PRESS_EVENT;
-                else
-                    ev->button_event.type = QE_BUTTON_RELEASE_EVENT;
-                ev->button_event.x = xe->x;
-                ev->button_event.y = xe->y;
-                switch(xe->button) {
-                case Button1:
-                    ev->button_event.button = QE_BUTTON_LEFT;
-                    break;
-                case Button2:
-                    ev->button_event.button = QE_BUTTON_MIDDLE;
-                    break;
-                case Button3:
-                    ev->button_event.button = QE_BUTTON_RIGHT;
-                    break;
-                case Button4:
-                    ev->button_event.button = QE_WHEEL_UP;
-                    break;
-                case Button5:
-                    ev->button_event.button = QE_WHEEL_DOWN;
-                    break;
-                default:
-                    continue;
-                }
+    case ButtonPress:
+    case ButtonRelease:
+        {
+            XButtonEvent *xe = (XButtonEvent *)&xev;
+            if (xev.type == ButtonPress)
+                ev->button_event.type = QE_BUTTON_PRESS_EVENT;
+            else
+                ev->button_event.type = QE_BUTTON_RELEASE_EVENT;
+            ev->button_event.x = xe->x;
+            ev->button_event.y = xe->y;
+            switch(xe->button) {
+            case Button1:
+                ev->button_event.button = QE_BUTTON_LEFT;
+                break;
+            case Button2:
+                ev->button_event.button = QE_BUTTON_MIDDLE;
+                break;
+            case Button3:
+                ev->button_event.button = QE_BUTTON_RIGHT;
+                break;
+            case Button4:
+                ev->button_event.button = QE_WHEEL_UP;
+                break;
+            case Button5:
+                ev->button_event.button = QE_WHEEL_DOWN;
+                break;
+            default:
+                return;
             }
-            return 1;
-        case MotionNotify:
-            {
-                XMotionEvent *xe = (XMotionEvent *)&xev;
-                ev->button_event.type = QE_MOTION_EVENT;
-                ev->button_event.x = xe->x;
-                ev->button_event.y = xe->y;
-            }
-            return 1;
-            /* selection handling */
-        case SelectionClear:
-            {
-                /* ask qemacs to stop visual notification of selection */
-                ev->type = QE_SELECTION_CLEAR_EVENT;
-            }
-            return 1;
-        case SelectionRequest:
-            selection_send((XSelectionRequestEvent *)&xev);
-            break;
-        case KeyPress:
+        }
+        qe_handle_event(ev);
+        break;
+    case MotionNotify:
+        {
+            XMotionEvent *xe = (XMotionEvent *)&xev;
+            ev->button_event.type = QE_MOTION_EVENT;
+            ev->button_event.x = xe->x;
+            ev->button_event.y = xe->y;
+            qe_handle_event(ev);
+        }
+        break;
+        /* selection handling */
+    case SelectionClear:
+        {
+            /* ask qemacs to stop visual notification of selection */
+            ev->type = QE_SELECTION_CLEAR_EVENT;
+            qe_handle_event(ev);
+        }
+        break;
+    case SelectionRequest:
+        selection_send((XSelectionRequestEvent *)&xev);
+        break;
+    case KeyPress:
 #ifdef X_HAVE_UTF8_STRING
-            /* only present since XFree 4.0.2 */
-            {
-                    Status status;
-                    len = Xutf8LookupString(xic, (XKeyEvent *)&xev, buf,
-                                            sizeof(buf),
-                                            &keysym, &status);
-            }
-#else
-            {
-                static XComposeStatus status;
-                len = XLookupString((XKeyEvent *)&xev, buf,
+        /* only present since XFree 4.0.2 */
+        {
+            Status status;
+            len = Xutf8LookupString(xic, (XKeyEvent *)&xev, buf,
                                     sizeof(buf),
                                     &keysym, &status);
-            }
+        }
+#else
+        {
+            static XComposeStatus status;
+            len = XLookupString((XKeyEvent *)&xev, buf,
+                                sizeof(buf),
+                                &keysym, &status);
+        }
 #endif
-            shift = (xev.xkey.state & ShiftMask);
-            ctrl = (xev.xkey.state & ControlMask);
-            meta = (xev.xkey.state & Mod1Mask);
+        shift = (xev.xkey.state & ShiftMask);
+        ctrl = (xev.xkey.state & ControlMask);
+        meta = (xev.xkey.state & Mod1Mask);
 
-            if (ctrl) {
-                switch(keysym) {
-                case XK_Right:
-                    key = KEY_CTRL_RIGHT;
-                    goto the_end;
-                case XK_Left:
-                    key = KEY_CTRL_LEFT;
-                    goto the_end;
-                case XK_Home:
-                    key = KEY_CTRL_HOME;
-                    goto the_end;
-                case XK_End:
-                    key = KEY_CTRL_END;
-                    goto the_end;
-                default:
-                    if (len > 0) {
-                        key = buf[0];
-                        goto the_end;
-                    }
-                    break;
+        if (ctrl) {
+            switch(keysym) {
+            case XK_Right:
+                key = KEY_CTRL_RIGHT;
+                goto got_key;
+            case XK_Left:
+                key = KEY_CTRL_LEFT;
+                goto got_key;
+            case XK_Home:
+                key = KEY_CTRL_HOME;
+                goto got_key;
+            case XK_End:
+                key = KEY_CTRL_END;
+                goto got_key;
+            default:
+                if (len > 0) {
+                    key = buf[0];
+                    goto got_key;
                 }
-            } else if (meta) {
+                break;
+            }
+        } else if (meta) {
+            switch(keysym) {
+            case XK_BackSpace:
+                key = KEY_META(KEY_BACKSPACE);
+                goto got_key;
+            default:
                 if (keysym >= ' ' && keysym <= '~') {
                     key = KEY_META(' ') + keysym - ' ';
-                    goto the_end;
+                    goto got_key;
                 }
-            } else {
-                switch(keysym) {
-                case XK_F1:
-                case XK_F2:
-                case XK_F3:
-                case XK_F4:
-                case XK_F5:
-                case XK_F6:
-                case XK_F7:
-                case XK_F8:
-                case XK_F9:
-                case XK_F10:
-                case XK_F11:
-                case XK_F12:
-                    key = KEY_F1 + keysym - XK_F1;
-                    goto the_end;
-                case XK_Up:
-                    key = KEY_UP;
-                    goto the_end;
-                case XK_Down:
-                    key = KEY_DOWN;
-                    goto the_end;
-                case XK_Right:
-                    key = KEY_RIGHT;
-                    goto the_end;
-                case XK_Left:
-                    key = KEY_LEFT;
-                    goto the_end;
-                case XK_BackSpace:
-                    key = KEY_BACKSPACE;
-                    goto the_end;
-                case XK_Insert:
-                    key = KEY_INSERT;
-                    goto the_end;
-                case XK_Delete:
-                    key = KEY_DELETE;
-                    goto the_end;
-                case XK_Home:
-                    key = KEY_HOME;
-                    goto the_end;
-                case XK_End:
-                    key = KEY_END;
-                    goto the_end;
-                case XK_Prior:
-                    key = KEY_PAGEUP;
-                    goto the_end;
-                case XK_Next:
-                    key = KEY_PAGEDOWN;
-                    goto the_end;
-                default:
-                    if (len > 0) {
+                break;
+            }
+        } else {
+            switch(keysym) {
+            case XK_F1:
+            case XK_F2:
+            case XK_F3:
+            case XK_F4:
+            case XK_F5:
+            case XK_F6:
+            case XK_F7:
+            case XK_F8:
+            case XK_F9:
+            case XK_F10:
+            case XK_F11:
+            case XK_F12:
+                key = KEY_F1 + keysym - XK_F1;
+                goto got_key;
+            case XK_Up:
+                key = KEY_UP;
+                goto got_key;
+            case XK_Down:
+                key = KEY_DOWN;
+                goto got_key;
+            case XK_Right:
+                key = KEY_RIGHT;
+                goto got_key;
+            case XK_Left:
+                key = KEY_LEFT;
+                goto got_key;
+            case XK_BackSpace:
+                key = KEY_BACKSPACE;
+                goto got_key;
+            case XK_Insert:
+                key = KEY_INSERT;
+                goto got_key;
+            case XK_Delete:
+                key = KEY_DELETE;
+                goto got_key;
+            case XK_Home:
+                key = KEY_HOME;
+                goto got_key;
+            case XK_End:
+                key = KEY_END;
+                goto got_key;
+            case XK_Prior:
+                key = KEY_PAGEUP;
+                goto got_key;
+            case XK_Next:
+                key = KEY_PAGEDOWN;
+                goto got_key;
+            case XK_ISO_Left_Tab:
+                key = KEY_SHIFT_TAB;
+                goto got_key;
+            default:
+                if (len > 0) {
 #ifdef X_HAVE_UTF8_STRING
-                        {
-                            const char *p = buf;
-                            buf[len] = '\0';
-                            key = utf8_decode(&p);
-                        }
-#else
-                        key = buf[0];
-#endif
-                        goto the_end;
+                    {
+                        const char *p = buf;
+                        buf[len] = '\0';
+                        key = utf8_decode(&p);
                     }
-                    break;
+#else
+                    key = buf[0];
+#endif
+                got_key:
+                    ev->key_event.type = QE_KEY_EVENT;
+                    ev->key_event.key = key;
+                    qe_handle_event(ev);
                 }
-            }
-            break;
-        }
-    }
- the_end:
-    ev->key_event.type = QE_KEY_EVENT;
-    ev->key_event.key = key;
-    return 1;
-}
-
-#ifdef FBFTEST
-
-static void term_draw_glyph(QEditScreen *s,
-                            int x1, int y1, GlyphCache *g, QEColor color)
-{
-    Pixmap gpix;
-    unsigned long xcolor;
-    int x, y, w, h;
-    static GC gc1 = 0;
-
-    w = g->w;
-    h = g->h;
-    gpix = (Pixmap)g->private;
-    if (!gpix) {
-        /* XXX: no cache yet */
-        gpix = XCreatePixmap(display, dbuffer, w, h, 1);
-        if (!gc1)
-            gc1 = XCreateGC(display, gpix, 0, NULL);
-        XSetForeground(display, gc1, 0);
-        XFillRectangle(display, gpix, gc1, 0, 0, w, h);
-        XSetForeground(display, gc1, 1);
-        for(y = 0; y < h; y++) {
-            for(x = 0; x < w; x++) {
-                if (g->data[y * g->w + x])
-                    XDrawPoint(display, gpix, gc1, x, y);
+                break;
             }
         }
-        g->private = (void *)gpix;
     }
-    
-    xcolor = get_x11_color(color);
-    XSetForeground(display, gc_glyph, xcolor);
-    XSetStipple(display, gc_glyph, gpix);
-    XSetTSOrigin(display, gc_glyph, x1, y1);
-    XFillRectangle(display, dbuffer, gc_glyph, x1, y1, w, h);
 }
 
-static void term_free_glyph(QEditScreen *s, GlyphCache *g)
-{
-    Pixmap gpix;
-    gpix = (Pixmap)g->private;
-    XFreePixmap(display, gpix);
-}
+/* bitmap handling */
 
-/* testing */
-
-static QEDisplay x11_dpy = {
-    "x11",
-    term_probe,
-    term_init,
-    term_close,
-    NULL,
-    term_flush,
-    get_unicode_key,
-    term_fill_rectangle,
-    fbf_open_font,
-    fbf_close_font,
-    fbf_glyph_width,
-    fbf_draw_text,
-    term_set_clip,
-    term_selection_activate,
-    term_selection_request,
-    dpy_draw_glyph: term_draw_glyph,
-    dpy_free_glyph: term_free_glyph,
+enum X11BitmapType {
+    BMP_PIXMAP,
+    BMP_XIMAGE,
+    BMP_XSHMIMAGE,
+    BMP_XVIMAGE,
+    BMP_XVSHMIMAGE,
 };
 
-#else
+typedef struct X11Bitmap {
+    enum X11BitmapType type;
+    union {
+        Pixmap pixmap;
+        XImage *ximage;
+#ifdef CONFIG_XV
+        XvImage *xvimage;
+#endif
+    } u;
+    XShmSegmentInfo *shm_info;
+    int x_lock, y_lock; /* destination for locking */
+    XImage *ximage_lock;
+} X11Bitmap;
+
+static int x11_bmp_alloc(QEditScreen *s, QEBitmap *b)
+{
+    X11Bitmap *xb;
+
+    xb = malloc(sizeof(X11Bitmap));
+    if (!xb)
+        return -1;
+    b->priv_data = xb;
+    /* choose bitmap type to optimize communication with x server and
+       performances */
+    if (b->flags & QEBITMAP_FLAG_VIDEO) {
+#if defined(CONFIG_XV)
+        if (xv_port != 0 && b->format == s->video_format && xv_open_count == 0) {
+            if (shm_use) 
+                xb->type = BMP_XVSHMIMAGE;
+            else
+                xb->type = BMP_XVIMAGE;
+            xv_open_count++;
+        } else 
+#endif
+        {
+            if (shm_use) 
+                xb->type = BMP_XSHMIMAGE;
+            else
+                xb->type = BMP_XIMAGE;
+            b->format = s->bitmap_format;
+        }
+    } else {
+        xb->type = BMP_PIXMAP;
+        b->format = s->bitmap_format;
+    }
+
+    switch(xb->type) {
+    default:
+    case BMP_PIXMAP:
+        xb->u.pixmap = XCreatePixmap(display, window, 
+                                     b->width, b->height, attr.depth);
+        if (!xb->u.pixmap)
+            goto fail;
+        break;
+    case BMP_XIMAGE:
+        {
+            XImage *ximage;
+            ximage = XCreateImage(display, None, attr.depth, ZPixmap, 0, 
+                                  NULL, b->width, b->height, 8, 0);
+            ximage->data = malloc(b->height * ximage->bytes_per_line);
+            xb->u.ximage = ximage;
+        }
+        break;
+    case BMP_XSHMIMAGE:
+        {
+            XImage *ximage;
+            XShmSegmentInfo *shm_info;
+            
+            /* XXX: error testing */
+            shm_info = malloc(sizeof(XShmSegmentInfo));
+            ximage=XShmCreateImage(display, None, attr.depth, ZPixmap, NULL,
+                                   shm_info, b->width, b->height);
+            shm_info->shmid=shmget(IPC_PRIVATE,
+                                   b->height * ximage->bytes_per_line,
+                                   IPC_CREAT | 0777);
+            ximage->data = shmat(shm_info->shmid, 0, 0);
+            shm_info->shmaddr = ximage->data;
+            shm_info->readOnly = False;
+            
+            XShmAttach(display, shm_info);
+            XSync(display, False);
+            
+            /* the shared memory will be automatically deleted */
+            shmctl(shm_info->shmid, IPC_RMID, 0);
+            xb->shm_info = shm_info;
+            xb->u.ximage = ximage;
+        }
+        break;
+#ifdef CONFIG_XV
+    case BMP_XVIMAGE:
+        {
+            XvImage *xvimage;
+            xvimage = XvCreateImage(display, xv_port, xv_format, 0, 
+                                    b->width, b->height);
+            xvimage->data = malloc(xvimage->data_size);
+            xb->u.xvimage = xvimage;
+        }
+        break;
+    case BMP_XVSHMIMAGE:
+        {
+            XvImage *xvimage;
+            XShmSegmentInfo *shm_info;
+
+            shm_info = malloc(sizeof(XShmSegmentInfo));
+            xvimage = XvShmCreateImage(display, xv_port, xv_format, 0, 
+                                       b->width, b->height, shm_info);
+            shm_info->shmid = shmget(IPC_PRIVATE,
+                                     xvimage->data_size,
+                                     IPC_CREAT | 0777);
+            xvimage->data = shmat(shm_info->shmid, 0, 0);
+            shm_info->shmaddr = xvimage->data;
+            shm_info->readOnly = False;
+            
+            XShmAttach(display, shm_info);
+            XSync(display, False);
+            
+            /* the shared memory will be automatically deleted */
+            shmctl(shm_info->shmid, IPC_RMID, 0);
+            xb->shm_info = shm_info;
+            xb->u.xvimage = xvimage;
+        }
+        break;
+#endif
+    }
+    return 0;
+ fail:
+    free(xb);
+    return -1;
+}
+
+static void x11_bmp_free(QEditScreen *s, QEBitmap *b)
+{
+    X11Bitmap *xb = b->priv_data;
+
+    switch(xb->type) {
+    case BMP_PIXMAP:
+        XFreePixmap(display, xb->u.pixmap);
+        break;
+    case BMP_XIMAGE:
+        /* NOTE: also frees the ximage data */
+        XDestroyImage(xb->u.ximage);
+        break;
+    case BMP_XSHMIMAGE:
+        XShmDetach(display, xb->shm_info);
+        XDestroyImage(xb->u.ximage);
+        shmdt(xb->shm_info->shmaddr);
+        free(xb->shm_info);
+        break;
+#ifdef CONFIG_XV
+    case BMP_XVIMAGE:
+        free(xb->u.xvimage->data);
+        XFree(xb->u.xvimage);
+        xv_open_count--;
+        break;
+    case BMP_XVSHMIMAGE:
+        XShmDetach(display, xb->shm_info);
+        XFree(xb->u.xvimage);
+        shmdt(xb->shm_info->shmaddr);
+        free(xb->shm_info);
+        xv_open_count--;
+        break;
+#endif
+    }
+    free(xb);
+}
+
+static void x11_bmp_draw(QEditScreen *s, QEBitmap *b, 
+                         int dst_x, int dst_y, int dst_w, int dst_h, 
+                         int offset_x, int offset_y, int flags)
+{
+    X11Bitmap *xb = b->priv_data;
+
+    /* XXX: handle clipping ? */
+    update_rect(dst_x, dst_y, dst_x + dst_w, dst_y + dst_h);
+
+    switch(xb->type) {
+    case BMP_PIXMAP:
+        XCopyArea(display, xb->u.pixmap, dbuffer, gc, 
+                  0, 0, b->width, b->height, dst_x, dst_y);
+        break;
+    case BMP_XIMAGE:
+        XPutImage(display, dbuffer, gc, 
+                  xb->u.ximage, 0, 0, dst_x, dst_y, 
+                  b->width, b->height);
+        break;
+
+    case BMP_XSHMIMAGE:
+        XShmPutImage(display, dbuffer, gc, 
+                     xb->u.ximage, 0, 0, dst_x, dst_y, 
+                     b->width, b->height, False);
+        break;
+#ifdef CONFIG_XV
+    case BMP_XVIMAGE:
+        XvPutImage(display, xv_port, window, gc, xb->u.xvimage,
+                   0, 0, b->width, b->height,
+                   dst_x, dst_y, dst_w, dst_h);
+        break;
+    case BMP_XVSHMIMAGE:
+        XvShmPutImage(display, xv_port, window, gc, xb->u.xvimage,
+                      0, 0, b->width, b->height,
+                      dst_x, dst_y, dst_w, dst_h, False);
+        break;
+#endif
+    }
+}
+
+static void x11_bmp_lock(QEditScreen *s, QEBitmap *b, QEPicture *pict,
+                         int x1, int y1, int w1, int h1)
+{
+    X11Bitmap *xb = b->priv_data;
+    int bpp;
+
+    pict->width = w1;
+    pict->height = h1;
+    pict->format = b->format;
+    switch(xb->type) {
+    case BMP_PIXMAP:
+        {
+            XImage *ximage;
+            ximage = XCreateImage(display, None, attr.depth, ZPixmap, 0, 
+                                  NULL, w1, h1, 8, 0);
+            ximage->data = malloc(h1 * ximage->bytes_per_line);
+            pict->data[0] = ximage->data;
+            pict->linesize[0] = ximage->bytes_per_line;
+            xb->ximage_lock = ximage;
+            xb->x_lock = x1;
+            xb->y_lock = y1;
+        }
+        break;
+    case BMP_XIMAGE:
+    case BMP_XSHMIMAGE:
+        bpp = (xb->u.ximage->bits_per_pixel + 7) >> 3;
+        pict->data[0] = xb->u.ximage->data + 
+            y1 * xb->u.ximage->bytes_per_line + x1 * bpp;
+        pict->linesize[0] = xb->u.ximage->bytes_per_line;
+        break;
+#ifdef CONFIG_XV
+    case BMP_XVIMAGE:
+    case BMP_XVSHMIMAGE:
+        /* XXX: only YUV420P is handled yet */
+        {
+            XvImage *xvimage = xb->u.xvimage;
+            int i, xx, yy, j;
+            for(i=0;i<3;i++) {
+                xx = x1;
+                yy = y1;
+                j = i;
+                if (i >= 1) {
+                    xx >>= 1;
+                    yy >>= 1;
+                    j = 3 - i; /* don't know why they inverted Cb and Cr! */
+                }
+                pict->data[j] = xvimage->data + xvimage->offsets[i] + 
+                    yy * xvimage->pitches[i] + xx;
+                pict->linesize[j] = xvimage->pitches[i];
+            }
+        }
+        break;
+#endif
+    }
+}
+
+static void x11_bmp_unlock(QEditScreen *s, QEBitmap *b)
+{
+    X11Bitmap *xb = b->priv_data;
+    int ret;
+    switch(xb->type) {
+    case BMP_PIXMAP:
+        ret = XPutImage(display, xb->u.pixmap, gc_pixmap, xb->ximage_lock, 
+                  0, 0, xb->x_lock, xb->y_lock, 
+                  xb->ximage_lock->width, xb->ximage_lock->height);
+        /* NOTE: also frees the ximage data */
+        XDestroyImage(xb->ximage_lock);
+        xb->ximage_lock = NULL;
+        break;
+    default:
+        break;
+    }
+}
 
 static QEDisplay x11_dpy = {
     "x11",
@@ -1281,7 +1635,7 @@ static QEDisplay x11_dpy = {
     term_close,
     NULL,
     term_flush,
-    get_unicode_key,
+    x11_is_user_input_pending,
     term_fill_rectangle,
     term_open_font,
     term_close_font,
@@ -1290,9 +1644,12 @@ static QEDisplay x11_dpy = {
     term_set_clip,
     term_selection_activate,
     term_selection_request,
+    x11_bmp_alloc,
+    x11_bmp_free,
+    x11_bmp_draw,
+    x11_bmp_lock,
+    x11_bmp_unlock,
 };
-
-#endif
 
 static CmdOptionDef cmd_options[] = {
     { "nw", NULL, CMD_OPT_BOOL, "force tty terminal usage", 
