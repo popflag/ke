@@ -1,0 +1,9 @@
+- merge OGU patches
+
+- undo
+
+- fix wrap/multiline bugs
+
+- Yank buffer handled as EditBuffer
+
+- Multi buffer mode if needed by someone
