@@ -811,7 +811,7 @@ typedef struct QEmacsState {
     void *last_cmd_func; /* last executed command function call */
     /* keyboard macros */
     int defining_macro;
-    unsigned short *macro_keys;
+    unsigned int *macro_keys;
     int nb_macro_keys;
     int macro_keys_size;
     int macro_key_index; /* -1 means no macro is being executed */

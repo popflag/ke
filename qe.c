@@ -3364,12 +3364,12 @@ void do_call_macro(EditState *s)
 static void macro_add_key(int key)
 {
     QEmacsState *qs = &qe_state;
-    unsigned short *keys;
+    unsigned int *keys;
     int new_size;
 
     if (qs->nb_macro_keys >= qs->macro_keys_size) {
         new_size = qs->macro_keys_size + MACRO_KEY_INCR;
-        keys = realloc(qs->macro_keys, new_size * sizeof(unsigned short));
+        keys = realloc(qs->macro_keys, new_size * sizeof(unsigned int));
         if (!keys)
             return;
         qs->macro_keys = keys;
