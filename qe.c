@@ -29,9 +29,6 @@ typedef struct HistoryEntry {
     char name[32];
 } HistoryEntry;
 
-int (*__initcall_first)(void) __init_call = NULL;
-void (*__exitcall_first)(void) __exit_call = NULL;
-
 static int get_line_height(QEditScreen *screen, int style_index);
 void print_at_byte(QEditScreen *screen,
                    int x, int y, int width, int height,
@@ -6162,36 +6159,6 @@ static CmdOptionDef cmd_options[] = {
       {func_noarg: show_help}},
     { NULL },
 };
-
-#if defined(__GNUC__) || defined(__TINYC__)
-static inline void init_all_modules(void)
-{
-    int (*initcall)(void);
-    void **ptr;
-    
-    ptr = (void **)&__initcall_first;
-    for(;;) {
-        /* NOTE: if bound checking is on, a '\0' is inserted between
-           each initialized 'void *' */
-#if defined(__BOUNDS_CHECKING_ON)
-        ptr = (void **)((long)ptr + (2 * sizeof(void *)));
-#else
-        ptr++;
-#endif
-        initcall = *ptr;
-        if (initcall == NULL)
-            break;
-        initcall();
-    }
-}
-#else
-/* cannot use elf sections, so we initialize the modules manually */
-static inline void init_all_modules(void)
-{
-    x11_init();
-    c_init();
-}
-#endif
 
 #ifdef CONFIG_DLL
 

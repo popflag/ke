@@ -1,3 +1,7 @@
+current:
+
+- generate the list of modules when building
+
 version 0.3.3:
 
 - fixed HTML mode in 64 bit mode
