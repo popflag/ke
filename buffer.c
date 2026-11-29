@@ -743,6 +743,49 @@ void eb_set_charset(EditBuffer *b, QECharset *charset)
     charset_decode_init(&b->charset_state, charset);
 }
 
+/* skip the zero width chars, which are drawn on the previous char */
+int eb_skip_combining(EditBuffer *b, int offset)
+{
+    int offset1;
+
+    while (offset < b->total_size &&
+           unicode_char_width(eb_nextc(b, offset, &offset1)) == 0)
+        offset = offset1;
+    return offset;
+}
+
+/* Replace the chars at 'offset' by an encoded char of 'width' columns.
+   If only half of a wide char is covered, the other half becomes a
+   space so that the following chars do not move. */
+void eb_overwrite_char(EditBuffer *b, int offset,
+                       const unsigned char *buf, int len, int width)
+{
+    unsigned char buf1[MAX_CHAR_BYTES + 2];
+    int c, offset1, end, old_width;
+
+    old_width = 0;
+    end = offset;
+    while (old_width < width) {
+        c = eb_nextc(b, end, &offset1);
+        if (c == '\n' || (c == '\t' && end > offset))
+            break;
+        old_width += unicode_char_width(c);
+        end = offset1;
+        if (c >= ' ')
+            end = eb_skip_combining(b, end);
+    }
+
+    memcpy(buf1, buf, len);
+    if (old_width > width)
+        buf1[len++] = ' ';
+    if (end - offset == len) {
+        eb_write(b, offset, buf1, len);
+    } else {
+        eb_delete(b, offset, end - offset);
+        eb_insert(b, offset, buf1, len);
+    }
+}
+
 /* XXX: change API to go faster */
 int eb_nextc(EditBuffer *b, int offset, int *next_ptr)
 {

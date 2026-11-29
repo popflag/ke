@@ -647,7 +647,8 @@ void do_delete_char(EditState *s)
 {
     int offset1;
 
-    eb_nextc(s->b, s->offset, &offset1);
+    if (eb_nextc(s->b, s->offset, &offset1) >= ' ')
+        offset1 = eb_skip_combining(s->b, offset1);
     eb_delete(s->b, s->offset, offset1 - s->offset);
 }
 
@@ -1119,13 +1120,12 @@ void do_char(EditState *s, int key)
 
 void text_write_char(EditState *s, int key)
 {
-    int cur_ch, len, cur_len, offset1, ret, insert;
-    unsigned char buf[MAX_CHAR_BYTES];
+    int cur_ch, len, offset1, ret, insert;
+    unsigned char buf[MAX_CHAR_BYTES + 1];
 
     cur_ch = eb_nextc(s->b, s->offset, &offset1);
-    cur_len = offset1 - s->offset;
     len = unicode_to_charset(buf, key, s->b->charset);
-    insert = (s->insert || cur_ch == '\n');
+    insert = (s->insert || cur_ch == '\n' || unicode_char_width(key) == 0);
         
     if (insert) {
         const InputMethod *m;
@@ -1180,12 +1180,7 @@ void text_write_char(EditState *s, int key)
             }
         }
     } else {
-        if (cur_len == len) {
-            eb_write(s->b, s->offset, buf, len);
-        } else {
-            eb_delete(s->b, s->offset, cur_len);
-            eb_insert(s->b, s->offset, buf, len);
-        }
+        eb_overwrite_char(s->b, s->offset, buf, len, unicode_char_width(key));
         s->offset += len;
     }
 }
