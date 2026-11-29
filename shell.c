@@ -40,6 +40,9 @@ static ModeDef shell_mode;
 
 #define MAX_ESC_PARAMS 3
 
+#define TTY_XSIZE 80
+#define TTY_YSIZE 25
+
 enum TTYState {
     TTY_STATE_NORM,
     TTY_STATE_ESC,
@@ -55,6 +58,8 @@ typedef struct ShellState {
     int esc_params[MAX_ESC_PARAMS];
     int nb_esc_params;
     int state;
+    int on_right_half; /* true if the cursor is on the second column
+                          of the wide char at cur_offset */
     EditBuffer *b;
     EditBuffer *b_color; /* color buffer, one byte per char */
     int is_shell; /* only used to display final message */
@@ -144,8 +149,8 @@ static int run_process(const char *path, char **argv,
         return -1;
 
     /* set dummy screen size */
-    ws.ws_col = 80;
-    ws.ws_row = 25;
+    ws.ws_col = TTY_XSIZE;
+    ws.ws_row = TTY_YSIZE;
     ws.ws_xpixel = ws.ws_col;
     ws.ws_ypixel = ws.ws_row;
     ioctl(pty_fd, TIOCSWINSZ, &ws);
@@ -176,11 +181,10 @@ static int run_process(const char *path, char **argv,
 
 /* VT100 emulation */
 
-#define TTY_YSIZE 25
-
 static void tty_init(ShellState *s)
 {
     s->state = TTY_STATE_NORM;
+    s->on_right_half = 0;
     s->cur_offset = 0;
     s->def_color = TTY_GET_COLOR(7, 0);
     s->color = s->def_color;
@@ -203,12 +207,100 @@ static void tty_write(ShellState *s, char *buf, int len)
     }
 }
 
+/* number of columns used by 'c' at column 'col' */
+static int tty_char_width(int c, int col)
+{
+    if (c == '\t')
+        return 8 - (col & 7);
+    else
+        return unicode_char_width(c);
+}
+
+/* return the cursor column and the offset of its line */
+static int tty_get_col(ShellState *s, int *line_offset)
+{
+    int offset, offset1, col;
+
+    offset = s->cur_offset;
+    while (eb_prevc(s->b, offset, &offset1) != '\n')
+        offset = offset1;
+    *line_offset = offset;
+
+    col = 0;
+    while (offset < s->cur_offset)
+        col += tty_char_width(eb_nextc(s->b, offset, &offset), col);
+    return col + s->on_right_half;
+}
+
+static void tty_insert_spaces(ShellState *s, int offset, int n)
+{
+    unsigned char buf1[1];
+
+    buf1[0] = ' ';
+    for(;n > 0; n--)
+        eb_insert(s->b, offset, buf1, 1);
+}
+
+/* Move the cursor to the column 'col' of the line at 'offset'. Can
+   insert spaces if needed. */
+static void tty_goto_col(ShellState *s, int offset, int col)
+{
+    int offset1, c, x, w;
+
+    s->on_right_half = 0;
+    x = 0;
+    while (x < col) {
+        c = eb_nextc(s->b, offset, &offset1);
+        if (c == '\n') {
+            tty_insert_spaces(s, offset, col - x);
+            offset += col - x;
+            break;
+        }
+        w = tty_char_width(c, x);
+        if (x + w > col) {
+            if (c == '\t') {
+                eb_delete(s->b, offset, offset1 - offset);
+                tty_insert_spaces(s, offset, w);
+                continue;
+            }
+            s->on_right_half = 1;
+            break;
+        }
+        x += w;
+        offset = offset1;
+        if (c >= ' ')
+            offset = eb_skip_combining(s->b, offset);
+    }
+    s->cur_offset = offset;
+}
+
+/* Must be called before modifying the chars at the cursor: replace the
+   wide char or the TAB which contains the cursor by spaces. */
+static void tty_split_char(ShellState *s)
+{
+    int offset, offset1, c, w;
+
+    offset = s->cur_offset;
+    c = eb_nextc(s->b, offset, &offset1);
+    if (s->on_right_half) {
+        s->on_right_half = 0;
+        offset1 = eb_skip_combining(s->b, offset1);
+        eb_delete(s->b, offset, offset1 - offset);
+        tty_insert_spaces(s, offset, 2);
+        s->cur_offset = offset + 1;
+    } else if (c == '\t') {
+        w = tty_char_width(c, tty_get_col(s, &offset));
+        eb_delete(s->b, s->cur_offset, 1);
+        tty_insert_spaces(s, s->cur_offset, w);
+    }
+}
+
 /* compute offset the char at 'x' and 'y'. Can insert spaces or lines
    if needed */
 /* XXX: optimize !!!!! */
 static void tty_gotoxy(ShellState *s, int x, int y)
 {
-    int total_lines, line_num, col_num, offset, offset1, c;
+    int total_lines, line_num, col_num;
     unsigned char buf1[10];
 
     /* compute offset */
@@ -223,20 +315,7 @@ static void tty_gotoxy(ShellState *s, int x, int y)
         eb_insert(s->b, s->b->total_size, buf1, 1);
         total_lines++;
     }
-    offset = eb_goto_pos(s->b, line_num, 0);
-    for(;x > 0; x--) {
-        c = eb_nextc(s->b, offset, &offset1);
-        if (c == '\n') {
-            buf1[0] = ' ';
-            for(;x > 0; x--) {
-                eb_insert(s->b, offset, buf1, 1);
-            }
-            break;
-        } else {
-            offset = offset1;
-        }
-    }
-    s->cur_offset = offset;
+    tty_goto_col(s, eb_goto_pos(s->b, line_num, 0), x);
 }
 
 void tty_csi_m(ShellState *s, int c)
@@ -273,6 +352,22 @@ static void tty_update_cursor(ShellState *s)
     }
 }
 
+/* write a char at the cursor, replacing as many columns as it uses */
+static void tty_put_char(ShellState *s, int c)
+{
+    unsigned char buf[MAX_CHAR_BYTES + 1];
+    int len, width;
+
+    len = unicode_to_charset(buf, c, s->b->charset);
+    width = unicode_char_width(c);
+    tty_split_char(s);
+    if (width == 0)
+        eb_insert(s->b, s->cur_offset, buf, len);
+    else
+        eb_overwrite_char(s->b, s->cur_offset, buf, len, width);
+    s->cur_offset += len;
+}
+
 static void tty_emulate(ShellState *s, int c)
 {
     int i, offset, offset1, offset2, n;
@@ -282,12 +377,9 @@ static void tty_emulate(ShellState *s, int c)
     case TTY_STATE_NORM:
         switch(c) {
         case 8:
-            {
-                int c1;
-                c1 = eb_prevc(s->b, s->cur_offset, &offset);
-                if (c1 != '\n')
-                    s->cur_offset = offset;
-            }
+            n = tty_get_col(s, &offset);
+            if (n > 0)
+                tty_goto_col(s, offset, n - 1);
             break;
         case 10:
             /* go to next line */
@@ -305,39 +397,20 @@ static void tty_emulate(ShellState *s, int c)
                     break;
             }
             s->cur_offset = offset;
+            s->on_right_half = 0;
             break;
         case 13:
             /* move to bol */
-            for(;;) {
-                c = eb_prevc(s->b, s->cur_offset, &offset1);
-                if (c == '\n')
-                    break;
-                s->cur_offset = offset1;
-            }
+            tty_get_col(s, &offset);
+            s->cur_offset = offset;
+            s->on_right_half = 0;
             break;
         case 27:
             s->state = TTY_STATE_ESC;
             break;
         default:
             if (c >= 32 || c == 9) {
-                int c1, cur_len, len;
-                /* write char (should factorize with do_char() code */
-                len = unicode_to_charset(buf1, c, s->b->charset);
-                c1 = eb_nextc(s->b, s->cur_offset, &offset);
-                /* XXX: handle tab case */
-                if (c1 == '\n') {
-                    /* insert */
-                    eb_insert(s->b, s->cur_offset, buf1, len);
-                } else {
-                    cur_len = offset - s->cur_offset;
-                    if (cur_len == len) {
-                        eb_write(s->b, s->cur_offset, buf1, len);
-                    } else {
-                        eb_delete(s->b, s->cur_offset, cur_len);
-                        eb_insert(s->b, s->cur_offset, buf1, len);
-                    }
-                }
-                s->cur_offset += len;
+                tty_put_char(s, c);
             }
             break;
         }
@@ -376,11 +449,34 @@ static void tty_emulate(ShellState *s, int c)
                         y = TTY_YSIZE - 1;
                     if (x < 0)
                         x = 0;
+                    else if (x >= TTY_XSIZE)
+                        x = TTY_XSIZE - 1;
                     tty_gotoxy(s, x, y);
                 }
                 break;
+            case 'C':
+            case 'D':
+            case 'G':
+                /* move in the line */
+                i = s->esc_params[0];
+                if (i <= 0)
+                    i = 1;
+                n = tty_get_col(s, &offset);
+                if (c == 'D') {
+                    n -= i;
+                } else {
+                    if (i > TTY_XSIZE)
+                        i = TTY_XSIZE;
+                    if (c == 'G')
+                        n = i - 1;
+                    else if (n < TTY_XSIZE) /* the lines are not wrapped */
+                        n = (n + i < TTY_XSIZE) ? n + i : TTY_XSIZE - 1;
+                }
+                tty_goto_col(s, offset, n);
+                break;
             case 'K':
                 /* clear to eol */
+                tty_split_char(s);
                 offset1 = s->cur_offset;
                 for(;;) {
                     c = eb_nextc(s->b, offset1, &offset2);
@@ -395,24 +491,26 @@ static void tty_emulate(ShellState *s, int c)
                 n = s->esc_params[0];
                 if (n <= 0)
                     n = 1;
+                tty_split_char(s);
                 offset1 = s->cur_offset;
-                for(;n > 0;n--) {
+                while (n > 0) {
                     c = eb_nextc(s->b, offset1, &offset2);
                     if (c == '\n')
                         break;
-                    offset1 = offset2;
+                    offset1 = eb_skip_combining(s->b, offset2);
+                    n -= unicode_char_width(c);
                 }
                 eb_delete(s->b, s->cur_offset, offset1 - s->cur_offset);
+                /* half of a wide char was deleted */
+                tty_insert_spaces(s, s->cur_offset, -n);
                 break;
             case '@':
                 /* insert chars */
                 n = s->esc_params[0];
                 if (n <= 0)
                     n = 1;
-                buf1[0] = ' ';
-                for(;n > 0;n--) {
-                    eb_insert(s->b, s->cur_offset, buf1, 1);
-                }
+                tty_split_char(s);
+                tty_insert_spaces(s, s->cur_offset, n);
                 break;
             case 'm':
                 /* colors */
