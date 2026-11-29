@@ -565,21 +565,24 @@ void do_fill_paragraph(EditState *s)
     }
 }
 
-/* upper / lower case functions (XXX: use generic unicode
-   function). Return next offset */
+/* upper / lower case functions. Return next offset. The char is not
+   modified if the result cannot be encoded. */
 static int eb_changecase(EditBuffer *b, int offset, int up)
 {
-    int offset1, ch, len;
-    unsigned char buf[MAX_CHAR_BYTES];
+    int offset1, ch, ch1, len;
+    unsigned char buf[MAX_CHAR_BYTES], *q;
 
     ch = eb_nextc(b, offset, &offset1);
-    if (ch < 128) {
-        if (up)
-            ch = toupper(ch);
-        else
-            ch = tolower(ch);
-    }
-    len = unicode_to_charset(buf, ch, b->charset);
+    if (up)
+        ch1 = unicode_toupper(ch);
+    else
+        ch1 = unicode_tolower(ch);
+    if (ch1 == ch)
+        return offset1;
+    q = charset_encode(b->charset, buf, ch1);
+    if (!q)
+        return offset1;
+    len = q - buf;
     if (len == (offset1 - offset)) {
         eb_write(b, offset, buf, len);
     } else {
