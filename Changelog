@@ -7,6 +7,7 @@ current:
 - emoji and combining characters in the terminal
 - search and case conversion work on Unicode characters
 - yank converts the text to the charset of the buffer
+- added -charset option
 - generate the list of modules when building
 
 version 0.3.3:

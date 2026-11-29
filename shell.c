@@ -723,7 +723,11 @@ EditBuffer *new_shell_buffer(const char *name,
     if (!b)
         return NULL;
     set_buffer_name(b, name); /* ensure that the name is unique */
-    eb_set_charset(b, get_locale_charset());
+    /* the -charset option has priority over the locale */
+    if (qe_state.screen->media & CSS_MEDIA_TTY)
+        eb_set_charset(b, qe_state.screen->charset);
+    else
+        eb_set_charset(b, get_locale_charset());
 
     s = malloc(sizeof(ShellState));
     if (!s) {

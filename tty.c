@@ -76,6 +76,7 @@ static void tty_read_handler(void *opaque);
 
 static struct TTYState tty_state;
 static QEditScreen *tty_screen;
+static const char *tty_charset_name; /* set by the -charset option */
 
 static int term_probe(void)
 {
@@ -158,6 +159,17 @@ static int term_init(QEditScreen *s, int w, int h)
     struct termios tty;
     struct sigaction sig;
 
+    if (tty_charset_name) {
+        s->charset = find_charset(tty_charset_name);
+        if (s->charset != &charset_utf8 && s->charset != &charset_8859_1) {
+            fprintf(stderr, "Unsupported terminal charset '%s'\n",
+                    tty_charset_name);
+            return -1;
+        }
+    } else {
+        s->charset = get_locale_charset();
+    }
+
     memcpy(&s->dpy, &tty_dpy, sizeof(QEDisplay));
 
     tty_screen = s;
@@ -178,8 +190,6 @@ static int term_init(QEditScreen *s, int w, int h)
     tty.c_cc[VTIME] = 0;
     
     tcsetattr (0, TCSANOW, &tty);
-
-    s->charset = get_locale_charset();
 
     atexit(term_exit);
 
@@ -716,8 +726,16 @@ static QEDisplay tty_dpy = {
     NULL, /* no selection handling */
 };
 
+static CmdOptionDef cmd_options[] = {
+    { "charset", "charset", CMD_OPT_STRING | CMD_OPT_ARG,
+      "set terminal charset (utf-8 or 8859-1)",
+      {string_ptr: &tty_charset_name} },
+    { NULL },
+};
+
 static int tty_init(void)
 {
+    qe_register_cmd_line_options(cmd_options);
     return qe_register_display(&tty_dpy);
 }
 

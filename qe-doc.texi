@@ -59,8 +59,8 @@ rendering on VT100 terminals.
 @chapter Invocation
 
 @example
-usage: qe [-h] [-nw] [-display display] [-geometry WxH] 
-          [-fs ptsize] [filename...]
+usage: qe [-h] [-nw] [-charset charset] [-display display]
+          [-geometry WxH] [-fs ptsize] [filename...]
 @end example
 
 @table @samp
@@ -70,6 +70,10 @@ show help
 
 @item -nw
 force tty terminal usage
+
+@item -charset charset
+set the terminal charset (utf-8 or 8859-1). By default, it is found
+with the LC_ALL, LC_CTYPE and LANG environment variables.
 
 @item -display display
 set X11 display to 'display'
