@@ -786,6 +786,37 @@ void eb_overwrite_char(EditBuffer *b, int offset,
     }
 }
 
+/* Insert a part of 'src' converted to the charset of 'dest'. Return
+   the number of inserted bytes. */
+int eb_insert_buffer_convert(EditBuffer *dest, int dest_offset,
+                             EditBuffer *src, int src_offset,
+                             int size)
+{
+    EditBuffer *b;
+    unsigned char buf[MAX_CHAR_BYTES + 1];
+    int offset_end, c, len;
+
+    if (dest->charset == src->charset) {
+        eb_insert_buffer(dest, dest_offset, src, src_offset, size);
+        return size;
+    }
+
+    b = eb_new("*tmp*", BF_SYSTEM);
+    if (!b)
+        return 0;
+    /* well, not very fast, but simple */
+    offset_end = src_offset + size;
+    while (src_offset < offset_end) {
+        c = eb_nextc(src, src_offset, &src_offset);
+        len = unicode_to_charset(buf, c, dest->charset);
+        eb_write(b, b->total_size, buf, len);
+    }
+    size = b->total_size;
+    eb_insert_buffer(dest, dest_offset, b, 0, size);
+    eb_free(b);
+    return size;
+}
+
 /* XXX: change API to go faster */
 int eb_nextc(EditBuffer *b, int offset, int *next_ptr)
 {

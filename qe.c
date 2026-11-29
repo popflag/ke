@@ -1296,6 +1296,7 @@ void do_kill_region(EditState *s, int kill)
     }
     len = p2 - p1;
     b = new_yank_buffer();
+    eb_set_charset(b, s->b->charset);
     eb_insert_buffer(b, 0, s->b, p1, len);
     if (kill) {
         eb_delete(s->b, p1, len);
@@ -1321,8 +1322,7 @@ void do_yank(EditState *s)
         return;
     size = b->total_size;
     if (size > 0) {
-        eb_insert_buffer(s->b, s->offset, b, 0, size);
-        s->offset += size;
+        s->offset += eb_insert_buffer_convert(s->b, s->offset, b, 0, size);
     }
 }
 
@@ -1530,23 +1530,17 @@ void do_convert_buffer_file_coding_system(EditState *s,
 {
     QECharset *charset;
     EditBuffer *b1, *b;
-    int offset, c, len;
-    unsigned char buf[MAX_CHAR_BYTES];
-    
+
     charset = read_charset(s, charset_str);
     if (!charset)
         return;
 
     b1 = eb_new("*tmp*", BF_SYSTEM);
+    eb_set_charset(b1, charset);
 
-    /* well, not very fast, but simple */
     b = s->b;
-    for(offset = 0; offset < b->total_size;) {
-        c = eb_nextc(b, offset, &offset);
-        len = unicode_to_charset(buf, c, charset);
-        eb_write(b1, b1->total_size, buf, len);
-    }
-    
+    eb_insert_buffer_convert(b1, 0, b, 0, b->total_size);
+
     /* replace current buffer with convertion */
     eb_delete(b, 0, b->total_size);
     eb_insert_buffer(b, 0, b1, 0, b1->total_size);

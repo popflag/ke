@@ -553,6 +553,9 @@ EditBuffer *eb_find_file(const char *filename);
 int eb_skip_combining(EditBuffer *b, int offset);
 void eb_overwrite_char(EditBuffer *b, int offset,
                        const unsigned char *buf, int len, int width);
+int eb_insert_buffer_convert(EditBuffer *dest, int dest_offset,
+                             EditBuffer *src, int src_offset,
+                             int size);
 void eb_set_charset(EditBuffer *b, QECharset *charset);
 int eb_nextc(EditBuffer *b, int offset, int *next_ptr);
 int eb_prevc(EditBuffer *b, int offset, int *prev_ptr);
