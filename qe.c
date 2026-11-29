@@ -4672,95 +4672,93 @@ static void quit_confirm_cb(void *opaque, char *reply)
 #define SEARCH_FLAG_IGNORECASE 0x0001 
 #define SEARCH_FLAG_SMARTCASE  0x0002 /* case sensitive if upper case present */
 #define SEARCH_FLAG_WORD       0x0004
+#define SEARCH_FLAG_HEX        0x0008 /* search bytes instead of chars */
 
-/* XXX: OPTIMIZE ! */
-/* XXX: use UTF8 for words/chars ? */
-int eb_search(EditBuffer *b, int offset, int dir, u8 *buf, int size, 
-              int flags, CSSAbortFunc *abort_func, void *abort_opaque)
+#define MAX_SEARCH_CHARS 1024
+
+static int search_nextc(EditBuffer *b, int offset, int *next_ptr, int flags)
+{
+    u8 ch;
+
+    if (!(flags & SEARCH_FLAG_HEX))
+        return eb_nextc(b, offset, next_ptr);
+    eb_read(b, offset, &ch, 1);
+    *next_ptr = offset + 1;
+    return ch;
+}
+
+/* Search the chars (or the bytes if SEARCH_FLAG_HEX) 'str'. A forward
+   search starts at 'offset', a backward search just before. Return the
+   offset of the match and its end in 'end_ptr', or -1. */
+static int eb_search(EditBuffer *b, int offset, int dir,
+                     const unsigned int *str, int len, int flags,
+                     CSSAbortFunc *abort_func, void *abort_opaque,
+                     int *end_ptr)
 {
     int total_size = b->total_size;
-    int i, c, lower_count, upper_count;
-    unsigned char ch;
-    u8 buf1[1024];
+    int i, count, next, end, end1, offset1, lower_count, upper_count;
+    unsigned int c, str1[MAX_SEARCH_CHARS];
 
-    if (size == 0 || size >= sizeof(buf1))
+    if (len == 0 || len > MAX_SEARCH_CHARS)
         return -1;
     
-    /* analyse buffer if smart case */
+    /* analyse string if smart case */
     if (flags & SEARCH_FLAG_SMARTCASE) {
         upper_count = 0;
         lower_count = 0;
-        for(i=0;i<size;i++) {
-            c = buf[i];
-            lower_count += islower(c);
-            upper_count += isupper(c);
+        for(i=0;i<len;i++) {
+            lower_count += (unicode_toupper(str[i]) != str[i]);
+            upper_count += (unicode_tolower(str[i]) != str[i]);
         }
         if (lower_count > 0 && upper_count == 0)
             flags |= SEARCH_FLAG_IGNORECASE;
     }
 
-    /* copy buffer */
-    for(i=0;i<size;i++) {
-        c = buf[i];
-        if (flags & SEARCH_FLAG_IGNORECASE) 
-            buf1[i] = toupper(c);
+    for(i=0;i<len;i++) {
+        if (flags & SEARCH_FLAG_IGNORECASE)
+            str1[i] = unicode_toupper(str[i]);
         else
-            buf1[i] = c;
+            str1[i] = str[i];
     }
 
-    if (dir < 0) {
-        if (offset > (total_size - size))
-            offset = total_size - size;
-    } else {
-        offset--;
-    }
-        
-    for(;;) {
-        offset += dir;
-        if (offset < 0)
-            return -1;
-        if (offset > (total_size - size))
+    for(count = 1;; count++) {
+        if (dir < 0) {
+            if (offset <= 0)
+                return -1;
+            if (flags & SEARCH_FLAG_HEX)
+                offset--;
+            else
+                eb_prevc(b, offset, &offset);
+        }
+        if (offset >= total_size)
             return -1;
         /* search abort */
-        if ((offset & 0xfff) == 0) {
+        if ((count & 0xfff) == 0) {
             if (abort_func && abort_func(abort_opaque))
                 return -1;
         }
 
-        /* search start of word */
-        if (flags & SEARCH_FLAG_WORD) {
-            if (offset == 0)
-                goto word_start_found;
-            eb_read(b, offset - 1, &ch, 1);
-            if (!isword(ch))
-                goto word_start_found;
-            else
-                continue;
+        next = offset;
+        end = offset;
+        for(i = 0; i < len && end < total_size; i++) {
+            c = search_nextc(b, end, &end1, flags);
+            if (i == 0)
+                next = end1;
+            if (flags & SEARCH_FLAG_IGNORECASE)
+                c = unicode_toupper(c);
+            if (c != str1[i])
+                break;
+            end = end1;
         }
-
-    word_start_found:
-        i = 0;
-        for(;;) {
-            eb_read(b, offset + i, &ch, 1);
-            if (flags & SEARCH_FLAG_IGNORECASE) 
-                ch = toupper(ch);
-            if (ch != buf1[i])
-                    break;
-            i++;
-            if (i == size) {
-                /* check end of word */
-                if (flags & SEARCH_FLAG_WORD) {
-                    if (offset + size >= total_size)
-                        goto word_end_found;
-                    eb_read(b, offset + size, &ch, 1);
-                    if (!isword(ch))
-                        goto word_end_found;
-                    break;
-                }
-            word_end_found:
-                return offset;
-            }
+        if (i == len &&
+            (!(flags & SEARCH_FLAG_WORD) ||
+             ((offset == 0 || !isword(eb_prevc(b, offset, &offset1))) &&
+              (end >= total_size || !isword(eb_nextc(b, end, &offset1)))))) {
+            *end_ptr = end;
+            return offset;
         }
+        if (dir > 0)
+            offset = next;
     }
 }
 
@@ -4803,50 +4801,50 @@ typedef struct ISearchState {
 static void isearch_display(ISearchState *is)
 {
     EditState *s = is->s;
-    char ubuf[256], *uq;
-    u8 buf[2*SEARCH_LENGTH], *q; /* XXX: incorrect size */
+    char ubuf[SEARCH_LENGTH * MAX_CHAR_BYTES + 128], *uq;
+    unsigned int str[SEARCH_LENGTH + 1], v;
     int i, len, hex_nibble, h;
-    unsigned int v;
-    int search_offset;
+    int search_offset, found_end;
     int flags;
-    
-    /* prepare the search bytes */
-    q = buf;
+
+    flags = is->search_flags;
+    if (s->hex_mode)
+        flags = SEARCH_FLAG_HEX;
+
+    /* prepare the search string */
+    len = 0;
     search_offset = is->start_offset;
     hex_nibble = 0;
     for(i=0;i<is->pos;i++) {
         v = is->search_string[i];
         if (!(v & FOUND_TAG)) {
-            if ((q - buf) < (sizeof(buf) - 10)) {
-                if (s->hex_mode) {
-                    h = to_hex(v);
-                    if (h >= 0) {
-                        if (hex_nibble == 0)
-                            *q = h << 4;
-                        else
-                            *q++ |= h;
-                        hex_nibble ^= 1;
-                    }
-                } else {
-                    q += unicode_to_charset(q, v, s->b->charset);
+            if (s->hex_mode) {
+                h = to_hex(v);
+                if (h >= 0) {
+                    if (hex_nibble == 0)
+                        str[len] = h << 4;
+                    else
+                        str[len++] |= h;
+                    hex_nibble ^= 1;
                 }
+            } else {
+                str[len++] = v;
             }
         } else {
-            search_offset = (v & ~FOUND_TAG) + is->dir;
+            search_offset = v & ~FOUND_TAG;
+            if (is->dir > 0)
+                search_nextc(s->b, search_offset, &search_offset, flags);
         }
     }
-    len = q - buf;
     if (len == 0) {
         s->offset = is->start_offset;
         is->found_offset = -1;
     } else {
-        flags = is->search_flags;
-        if (s->hex_mode)
-            flags = 0;
-        is->found_offset = eb_search(s->b, search_offset, is->dir, buf, len, 
-                                     flags, search_abort_func, NULL);
+        is->found_offset = eb_search(s->b, search_offset, is->dir, str, len,
+                                     flags, search_abort_func, NULL,
+                                     &found_end);
         if (is->found_offset >= 0)
-            s->offset = is->found_offset + len;
+            s->offset = found_end;
     }
             
     /* display search string */
@@ -4984,53 +4982,81 @@ void do_isearch(EditState *s, int dir)
     isearch_display(is);
 }
 
-static int to_bytes(EditState *s1, u8 *dst, int dst_size, const char *str)
+/* convert 'str', which has the charset of the buffer, to chars, or to
+   bytes in hex mode. Return -1 if it is too long. */
+static int search_to_chars(EditState *s, unsigned int *dst, int dst_size,
+                           const char *str)
 {
-    const char *s;
-    int c, len, hex_nibble, h;
-    u8 *d;
+    int c, len, hex_nibble, h, v;
 
-    d = dst;
-    if (s1->hex_mode) {
-        s = str;
-        h = 0;
-        hex_nibble = 0;
-        for(;;) {
-            c = *s++;
-            if (c == '\0')
-                break;
-            c = to_hex(c);
-            if (c >= 0) {
-                h = (h << 4) | c;
-                if (hex_nibble) {
-                    if (d < dst + dst_size)
-                        *d++ = h;
-                    h = 0;
-                }
-                hex_nibble ^= 1;
-            }
+    len = 0;
+    v = 0;
+    hex_nibble = 0;
+    while (*str != '\0') {
+        c = charset_decode(&s->b->charset_state, (const u8 **)&str);
+        if (s->hex_mode) {
+            h = to_hex(c);
+            if (h < 0)
+                continue;
+            v = ((v << 4) | h) & 0xff;
+            hex_nibble ^= 1;
+            if (hex_nibble)
+                continue;
+            c = v;
         }
-        return d - dst;
-    } else {
-        /* XXX: potentially incorrect if charset change */
-        len = strlen(str);
-        if (len > dst_size)
-            len = dst_size;
-        memcpy(dst, str, len);
-        return len;
+        if (len >= dst_size)
+            return -1;
+        dst[len++] = c;
     }
+    return len;
 }
 
 typedef struct QueryReplaceState {
     EditState *s;
     int nb_reps;
-    int search_bytes_len, replace_bytes_len, found_offset;
+    int search_len, replace_bytes_len, found_offset, found_end;
     int replace_all;
-    char search_str[SEARCH_LENGTH];
-    char replace_str[SEARCH_LENGTH];
-    u8 search_bytes[SEARCH_LENGTH];
-    u8 replace_bytes[SEARCH_LENGTH];
+    char search_str[MAX_SEARCH_CHARS];
+    char replace_str[MAX_SEARCH_CHARS];
+    unsigned int search_chars[MAX_SEARCH_CHARS];
+    u8 replace_bytes[MAX_SEARCH_CHARS * MAX_CHAR_BYTES];
 } QueryReplaceState;
+
+/* Set the search and replace strings. Return an error message or
+   NULL. The replacement must exist in the buffer charset: it would be
+   wrong to write '?' in the buffer. */
+static const char *query_replace_init(QueryReplaceState *is,
+                                      const char *search_str,
+                                      const char *replace_str)
+{
+    EditState *s = is->s;
+    unsigned int replace_chars[MAX_SEARCH_CHARS];
+    u8 *q;
+    int i, len;
+
+    is->search_len = search_to_chars(s, is->search_chars, MAX_SEARCH_CHARS,
+                                     search_str);
+    len = search_to_chars(s, replace_chars, MAX_SEARCH_CHARS, replace_str);
+    if (is->search_len < 0 || len < 0 ||
+        strlen(search_str) >= sizeof(is->search_str) ||
+        strlen(replace_str) >= sizeof(is->replace_str))
+        return "String too long";
+    strcpy(is->search_str, search_str);
+    strcpy(is->replace_str, replace_str);
+
+    q = is->replace_bytes;
+    for(i=0;i<len;i++) {
+        if (s->hex_mode) {
+            *q++ = replace_chars[i];
+        } else {
+            q = charset_encode(s->b->charset, q, replace_chars[i]);
+            if (!q)
+                return "Cannot encode the replacement in the buffer charset";
+        }
+    }
+    is->replace_bytes_len = q - is->replace_bytes;
+    return NULL;
+}
 
 static void query_replace_abort(QueryReplaceState *is)
 {
@@ -5047,7 +5073,7 @@ static void query_replace_replace(QueryReplaceState *is)
 {
     EditState *s = is->s;
 
-    eb_delete(s->b, is->found_offset, is->search_bytes_len);
+    eb_delete(s->b, is->found_offset, is->found_end - is->found_offset);
     eb_insert(s->b, is->found_offset, is->replace_bytes, is->replace_bytes_len);
     is->found_offset += is->replace_bytes_len;
     is->nb_reps++;
@@ -5059,8 +5085,9 @@ static void query_replace_display(QueryReplaceState *is)
 
  redo:
     is->found_offset = eb_search(s->b, is->found_offset, 1, 
-                                 is->search_bytes, is->search_bytes_len, 
-                                 0, NULL, NULL);
+                                 is->search_chars, is->search_len,
+                                 s->hex_mode ? SEARCH_FLAG_HEX : 0,
+                                 NULL, NULL, &is->found_end);
     if (is->found_offset < 0) {
         query_replace_abort(is);
         return;
@@ -5107,7 +5134,8 @@ static void do_query_replace(EditState *s,
                              const char *search_str, const char *replace_str)
 {
     QueryReplaceState *is;
-    
+    const char *error;
+
     if (s->b->flags & BF_READONLY)
         return;
 
@@ -5115,13 +5143,12 @@ static void do_query_replace(EditState *s,
     if (!is)
         return;
     is->s = s;
-    pstrcpy(is->search_str, sizeof(is->search_str), search_str);
-    pstrcpy(is->replace_str, sizeof(is->replace_str), replace_str);
-
-    is->search_bytes_len = to_bytes(s, is->search_bytes, sizeof(is->search_bytes), 
-                                    search_str);
-    is->replace_bytes_len = to_bytes(s, is->replace_bytes, sizeof(is->replace_bytes), 
-                                     replace_str);
+    error = query_replace_init(is, search_str, replace_str);
+    if (error) {
+        put_status(s, "%s", error);
+        free(is);
+        return;
+    }
     is->nb_reps = 0;
     is->replace_all = 0;
     is->found_offset = s->offset;
