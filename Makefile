@@ -200,7 +200,7 @@ docbook.c unifont.lig kmaps xterm-146-dw-patch \
 ligatures qe-doc.texi qe-doc.html \
 tests/HELLO.txt tests/TestPage.txt tests/test-hebrew \
 tests/test-capital-rtl tests/test-capital-rtl.ref \
-tests/testbidi.html \
+tests/testbidi.html tests/test-utf8-tty.py \
 plugin-example/Makefile  plugin-example/my_plugin.c \
 image.c video.c win32.c configure VERSION \
 cutils.c cutils.h unix.c

@@ -728,6 +728,14 @@ void do_undo(EditState *s)
 
 void eb_set_charset(EditBuffer *b, QECharset *charset)
 {
+    int i;
+
+    /* the cached positions depend on the charset */
+    for(i=0;i<b->nb_pages;i++) {
+        b->page_table[i].flags &=
+            ~(PG_VALID_POS | PG_VALID_CHAR | PG_VALID_COLORS);
+    }
+
     if (b->charset) {
         charset_decode_close(&b->charset_state);
     }
@@ -802,7 +810,14 @@ int eb_prevc(EditBuffer *b, int offset, int *prev_ptr)
     return ch;
 }
 
-/* return the number of lines and column position for a buffer */
+static inline int is_utf8_trail(int c)
+{
+    return c >= 0x80 && c < 0xc0;
+}
+
+/* return the number of lines and column position for a buffer. In
+   UTF8, the continuation bytes are not counted so that the result does
+   not depend on how the chars are split between pages. */
 static void get_pos(u8 *buf, int size, int *line_ptr, int *col_ptr, 
                     CharsetDecodeState *s)
 {
@@ -821,13 +836,16 @@ static void get_pos(u8 *buf, int size, int *line_ptr, int *col_ptr,
         lp = p;
         line++;
     }
-    /* now compute number of chars (XXX: potential problem if out of
-       block, but for UTF8 it works) */
+    /* now compute number of chars */
     col = 0;
     while (lp < p1) {
+        if (s->charset == &charset_utf8) {
+            col += !is_utf8_trail(*lp++);
+            continue;
+        }
         ch = s->table[*lp];
         if (ch == ESCAPE_CHAR) {
-            /* XXX: utf8 only is handled */
+            /* XXX: incorrect, and potential problem if out of block */
             len = utf8_length[*lp];
             lp += len;
         } else {
@@ -843,7 +861,7 @@ int eb_goto_pos(EditBuffer *b, int line1, int col1)
 {
     Page *p, *p_end;
     int line2, col2, line, col, offset, offset1;
-    u8 *q, *q_end;
+    u8 *q, *q_end, ch;
 
     line = 0;
     col = 0;
@@ -857,9 +875,9 @@ int eb_goto_pos(EditBuffer *b, int line1, int col1)
                     &b->charset_state);
         }
         line2 = line + p->nb_lines;
-        if (p->nb_lines)
-            col2 = 0;
-        col2 = col + p->col;
+        col2 = p->col;
+        if (!p->nb_lines)
+            col2 += col;
         if (line2 > line1 || (line2 == line1 && col2 >= col1)) {
             /* compute offset */
             q = p->data;
@@ -873,6 +891,21 @@ int eb_goto_pos(EditBuffer *b, int line1, int col1)
             }
             /* test if we want to go after the end of the line */
             offset += q - p->data;
+            if (b->charset == &charset_utf8) {
+                /* same rule as get_pos(): the page can start in the
+                   middle of a char */
+                if (col >= col1)
+                    return offset;
+                while (eb_read(b, offset, &ch, 1) == 1) {
+                    if (!is_utf8_trail(ch)) {
+                        if (col >= col1 || ch == '\n')
+                            break;
+                        col++;
+                    }
+                    offset++;
+                }
+                return offset;
+            }
             while (col < col1 && eb_nextc(b, offset, &offset1) != '\n') {
                 col++;
                 offset = offset1;
