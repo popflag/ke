@@ -717,9 +717,8 @@ void set_color(unsigned int *buf, int len, int style)
 {
     int i;
 
-    style <<= STYLE_SHIFT;
     for(i=0;i<len;i++)
-        buf[i] |= style;
+        buf[i] |= (unsigned int)style << STYLE_SHIFT;
 }
 
 void css_strtolower(char *buf, int buf_size)

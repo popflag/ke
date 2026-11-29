@@ -887,7 +887,7 @@ typedef struct TextFragment {
 
 #define STYLE_BITS       12
 #define STYLE_SHIFT      (32 - STYLE_BITS)
-#define STYLE_MASK       (((1 << STYLE_BITS) - 1) << STYLE_SHIFT)
+#define STYLE_MASK       (((1U << STYLE_BITS) - 1) << STYLE_SHIFT)
 #define CHAR_MASK        ((1 << STYLE_SHIFT) - 1)
 
 typedef struct DisplayState {

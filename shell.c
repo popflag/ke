@@ -504,7 +504,7 @@ static int shell_get_colorized_line(EditState *e, unsigned int *buf, int buf_siz
         if (buf_ptr < buf_end) {
             /* XXX: test */
             if (color != s->def_color) {
-                c |= (QE_STYLE_TTY | color) << STYLE_SHIFT;
+                c |= (unsigned int)(QE_STYLE_TTY | color) << STYLE_SHIFT;
             }
             *buf_ptr++ = c;
         }
