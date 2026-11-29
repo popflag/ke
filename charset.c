@@ -58,7 +58,7 @@ void charset_init(void)
 
     /* utf8 table */
     for(i=0;i<256;i++)
-        table_utf8[i] = INVALID_CHAR;
+        table_utf8[i] = RAW_BYTE(i);
     for(i=0;i<0x80;i++)
         table_utf8[i] = i;
     for(i=0xc0;i<0xfe;i++)
@@ -162,7 +162,7 @@ int utf8_decode(const char **pp)
             goto fail;
         /* exclude surrogate pairs and special codes */
         if ((c >= 0xd800 && c <= 0xdfff) ||
-                c == 0xfffe || c == 0xffff)
+                c == 0xfffe || c == 0xffff || c > 0x10ffff)
             goto fail;
     }
     *pp = (const char *)p;
@@ -170,6 +170,24 @@ int utf8_decode(const char **pp)
  fail:
     *pp = (const char *)p;
     return INVALID_CHAR;
+}
+
+/* same as utf8_decode(), but only use one byte in case of error and
+   return it as RAW_BYTE() so that it is not lost */
+int utf8_decode_raw(const char **pp)
+{
+    const char *p;
+    int c;
+
+    p = *pp;
+    c = utf8_decode(pp);
+    /* U+FFFD itself is a valid char */
+    if (c == INVALID_CHAR &&
+        !(*pp - p == 3 && memcmp(p, "\xef\xbf\xbd", 3) == 0)) {
+        c = RAW_BYTE((unsigned char)*p);
+        *pp = p + 1;
+    }
+    return c;
 }
 
 /* NOTE: the buffer must be at least 6 bytes long. Return the position
@@ -236,7 +254,7 @@ static void decode_utf8_init(CharsetDecodeState *s)
 
 static int decode_utf8_func(CharsetDecodeState *s, const unsigned char **pp)
 {
-    return utf8_decode((const char **)pp);
+    return utf8_decode_raw((const char **)pp);
 }
 
 unsigned char *encode_utf8(QECharset *charset, unsigned char *q, int c)
@@ -333,13 +351,24 @@ QECharset *detect_charset (const unsigned char *buf, int size)
         return &charset_8859_1;
 }
 
+/* Return the end of the encoded char or NULL if it does not exist in
+   the charset. The bytes found by utf8_decode_raw() are restored. */
+unsigned char *charset_encode(QECharset *charset, unsigned char *buf, int c)
+{
+    if (is_raw_byte(c)) {
+        *buf++ = c & 0xff;
+        return buf;
+    }
+    return charset->encode_func(charset, buf, c);
+}
+
 /* the function uses '?' to indicate that no match could be found in
    current charset */
 int unicode_to_charset(unsigned char *buf, unsigned int c, QECharset *charset)
 {
     unsigned char *q;
 
-    q = charset->encode_func(charset, buf, c);
+    q = charset_encode(charset, buf, c);
     if (!q) {
         q = buf;
         *q++ ='?';

@@ -759,6 +759,8 @@ int eb_nextc(EditBuffer *b, int offset, int *next_ptr)
         ch = b->charset_state.table[buf[0]];
         offset++;
         if (ch == ESCAPE_CHAR) {
+            /* eb_read() is short at the end of the buffer */
+            memset(buf + 1, 0, MAX_CHAR_BYTES - 1);
             eb_read(b, offset, buf + 1, MAX_CHAR_BYTES - 1);
             p = buf;
             ch = b->charset_state.decode_func(&b->charset_state, 
@@ -776,7 +778,8 @@ int eb_nextc(EditBuffer *b, int offset, int *next_ptr)
 int eb_prevc(EditBuffer *b, int offset, int *prev_ptr)
 {
     int ch;
-    u8 buf[MAX_CHAR_BYTES], *q;
+    u8 buf[MAX_CHAR_BYTES + 1], *q, *last;
+    const char *p;
 
     if (offset <= 0) {
         offset = 0;
@@ -785,26 +788,27 @@ int eb_prevc(EditBuffer *b, int offset, int *prev_ptr)
         /* XXX: it cannot be generic here. Should use the
            line/column system to be really generic */
         offset--;
-        q = buf + sizeof(buf) - 1;
+        last = buf + MAX_CHAR_BYTES - 1;
+        last[1] = '\0'; /* stops utf8_decode() */
+        q = last;
         eb_read(b, offset, q, 1);
         if (b->charset == &charset_utf8) {
-            while (*q >= 0x80 && *q < 0xc0) {
-                if (offset == 0 || q == buf) {
-                    /* error : take only previous char */
-                    offset += buf - 1 - q;
-                    ch = buf[sizeof(buf) - 1];
-                    goto the_end;
-                }
+            while (*q >= 0x80 && *q < 0xc0 && offset > 0 && q > buf) {
                 offset--;
                 q--;
                 eb_read(b, offset, q, 1);
             }
-            ch = utf8_decode((const char **)&q);
+            p = (const char *)q;
+            ch = utf8_decode_raw(&p);
+            if (p != (const char *)last + 1) {
+                /* error : take only previous byte, as eb_nextc() */
+                offset += last - q;
+                ch = RAW_BYTE(*last);
+            }
         } else {
             ch = *q;
         }
     }
- the_end:
     if (prev_ptr)
         *prev_ptr = offset;
     return ch;

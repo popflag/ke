@@ -2764,6 +2764,8 @@ int text_display(EditState *s, DisplayState *ds, int offset)
             /* XXX: use embedding level for all cases ? */
             if (c < ' ' && c != '\t') {
                 display_printf(ds, offset0, offset, "^%c", '@' + c);
+            } else if (is_raw_byte(c)) {
+                display_printf(ds, offset0, offset, "\\x%02x", c & 0xff);
             } else if (c >= 0x10000) {
                 /* currently, we cannot display these chars */
                 display_printf(ds, offset0, offset, "\\U%08x", c);

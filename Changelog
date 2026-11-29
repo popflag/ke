@@ -1,5 +1,6 @@
 current:
 
+- invalid bytes in UTF8 files are displayed as \xNN and never modified
 - generate the list of modules when building
 
 version 0.3.3:

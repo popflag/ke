@@ -221,12 +221,24 @@ typedef struct CharsetDecodeState {
 #define INVALID_CHAR 0xfffd
 #define ESCAPE_CHAR  0xffff
 
+/* A byte which is not valid in a UTF8 buffer is decoded as a low
+   surrogate and encoded back as the same byte (same method as the
+   Python 'surrogateescape'). There is no ambiguity because encoded
+   surrogates are not valid UTF8. */
+#define RAW_BYTE(byte)  (0xdc00 | (byte))
+
+static inline int is_raw_byte(unsigned int c)
+{
+    return c >= 0xdc80 && c <= 0xdcff;
+}
+
 void charset_init(void);
 
 void qe_register_charset(QECharset *charset);
 
 char *utf8_encode(char *q, int c);
 int utf8_decode(const char **pp);
+int utf8_decode_raw(const char **pp);
 extern unsigned char utf8_length[256];
 
 int utf8_to_unicode(unsigned int *dest, int dest_length, 
@@ -257,6 +269,7 @@ QECharset *detect_charset (const unsigned char *buf, int size);
 void decode_8bit_init(CharsetDecodeState *s);
 unsigned char *encode_8bit(QECharset *charset, unsigned char *q, int c);
 
+unsigned char *charset_encode(QECharset *charset, unsigned char *buf, int c);
 int unicode_to_charset(unsigned char *buf, unsigned int c, QECharset *charset);
 
 /* arabic.c */
