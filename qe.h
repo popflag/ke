@@ -272,6 +272,9 @@ unsigned char *encode_8bit(QECharset *charset, unsigned char *q, int c);
 unsigned char *charset_encode(QECharset *charset, unsigned char *buf, int c);
 int unicode_to_charset(unsigned char *buf, unsigned int c, QECharset *charset);
 
+/* maximum number of zero width chars displayed on the previous char */
+#define MAX_COMBINING 8
+
 /* unicode_data.c */
 int unicode_char_width(unsigned int c);
 int unicode_width_varies(unsigned int c);
@@ -905,6 +908,9 @@ typedef struct TextFragment {
 } TextFragment;
 
 #define MAX_WORD_SIZE 128
+/* maximum number of glyphs in a screen line. There can be several
+   glyphs per column because of the combining chars. */
+#define MAX_LINE_GLYPHS (500 * (1 + MAX_COMBINING))
 #define NO_CURSOR 0x7fffffff
 
 #define STYLE_BITS       12
@@ -938,16 +944,16 @@ typedef struct DisplayState {
     EditState *edit_state;
     
     /* fragment buffers */
-    TextFragment fragments[MAX_SCREEN_WIDTH];
+    TextFragment fragments[MAX_LINE_GLYPHS];
     int nb_fragments;
     int last_word_space; /* true if last word was a space */
     int word_index;      /* fragment index of the start of the current
                             word */
     /* line char (in fact glyph) buffer */
-    unsigned int line_chars[MAX_SCREEN_WIDTH]; 
-    short line_char_widths[MAX_SCREEN_WIDTH];
-    int line_offsets[MAX_SCREEN_WIDTH][2]; 
-    unsigned char line_hex_mode[MAX_SCREEN_WIDTH];
+    unsigned int line_chars[MAX_LINE_GLYPHS];
+    short line_char_widths[MAX_LINE_GLYPHS];
+    int line_offsets[MAX_LINE_GLYPHS][2];
+    unsigned char line_hex_mode[MAX_LINE_GLYPHS];
     int line_index;
 
     /* fragment temporary buffer */

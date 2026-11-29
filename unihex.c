@@ -88,7 +88,8 @@ static int unihex_display(EditState *s, DisplayState *ds, int offset)
     for(j=0;j<s->disp_width;j++) {
         if (j < len) {
             b = buf[j];
-            if (b < ' ' || b == 127 || b > CHAR_MASK || is_raw_byte(b))
+            if (b < ' ' || b == 127 || b > CHAR_MASK || is_raw_byte(b) ||
+                unicode_char_width(b) == 0)
                 b = '.';
             display_char(ds, pos[j], pos[j+1], b);
         } else {

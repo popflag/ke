@@ -2191,6 +2191,63 @@ static void keep_line_chars(DisplayState *s, int n)
 }
             
 /* layout of a word fragment */
+/* On a tty, the zero width chars share the cell of the previous char */
+static inline int is_combining(QEditScreen *screen, int c)
+{
+    return (screen->media & CSS_MEDIA_TTY) && unicode_char_width(c) == 0;
+}
+
+/* In a right to left fragment, the glyphs are stored in visual order,
+   but each base char must still be followed by its combining chars. */
+static void reorder_combining(QEditScreen *screen,
+                              unsigned int *glyphs, int nb_glyphs,
+                              unsigned int *char_to_glyph_pos, int nb_chars)
+{
+    unsigned int tmp;
+    int start, end, i, j;
+
+    for(start = 0; start < nb_glyphs; start = end + 1) {
+        end = start;
+        while (end < nb_glyphs && is_combining(screen, glyphs[end]))
+            end++;
+        if (end == nb_glyphs)
+            break;
+        for(i = start, j = end; i < j; i++, j--) {
+            tmp = glyphs[i];
+            glyphs[i] = glyphs[j];
+            glyphs[j] = tmp;
+        }
+        for(i = 0; i < nb_chars; i++) {
+            j = char_to_glyph_pos[i];
+            if (j >= start && j <= end)
+                char_to_glyph_pos[i] = start + end - j;
+        }
+    }
+}
+
+/* The cursor can only be on a base char, whose offsets include the
+   ones of its combining chars. */
+static void merge_combining_offsets(DisplayState *s, int start, int end)
+{
+    int i, base, *p, *q;
+
+    base = -1;
+    for(i = start; i < end; i++) {
+        if (s->line_char_widths[i] != 0) {
+            base = i;
+        } else if (base >= 0) {
+            p = s->line_offsets[base];
+            q = s->line_offsets[i];
+            if (q[0] >= 0 && (p[0] < 0 || q[0] < p[0]))
+                p[0] = q[0];
+            if (q[1] > p[1])
+                p[1] = q[1];
+            q[0] = -1;
+            q[1] = -1;
+        }
+    }
+}
+
 static void flush_fragment(DisplayState *s)
 {
     int w, len, style_index, i, j;
@@ -2203,7 +2260,7 @@ static void flush_fragment(DisplayState *s)
 
     if (s->fragment_index == 0)
         return;
-    if (s->nb_fragments >= MAX_SCREEN_WIDTH) 
+    if (s->nb_fragments >= MAX_LINE_GLYPHS)
         goto the_end;
 
     /* update word start index if needed */
@@ -2214,13 +2271,17 @@ static void flush_fragment(DisplayState *s)
 
     /* convert fragment to glyphs (currently font independent, but may
        change) */
-    dst_max_size = MAX_SCREEN_WIDTH - s->line_index;
+    dst_max_size = MAX_LINE_GLYPHS - s->line_index;
     if (dst_max_size <= 0)
         goto the_end;
     nb_glyphs = unicode_to_glyphs(s->line_chars + s->line_index, 
                                   char_to_glyph_pos, dst_max_size,
                                   s->fragment_chars, s->fragment_index, 
                                   s->last_embedding_level & 1);
+    if ((s->last_embedding_level & 1) && (screen->media & CSS_MEDIA_TTY)) {
+        reorder_combining(screen, s->line_chars + s->line_index, nb_glyphs,
+                          char_to_glyph_pos, s->fragment_index);
+    }
 
     /* compute new offsets */
     j = s->line_index;
@@ -2231,6 +2292,9 @@ static void flush_fragment(DisplayState *s)
     }
     for(i=0;i<s->fragment_index;i++) {
         int offset1, offset2;
+        /* the last glyphs are lost if the line is full */
+        if (char_to_glyph_pos[i] >= nb_glyphs)
+            continue;
         j = s->line_index + char_to_glyph_pos[i];
         offset1 = s->fragment_offsets[i][0];
         offset2 = s->fragment_offsets[i][1];
@@ -2276,6 +2340,8 @@ static void flush_fragment(DisplayState *s)
             w += s->line_char_widths[j];
             j++;
         }
+        if (screen->media & CSS_MEDIA_TTY)
+            merge_combining_offsets(s, s->line_index, j);
     }
     
     /* add the fragment */
@@ -2367,7 +2433,7 @@ static void flush_fragment(DisplayState *s)
 int display_char_bidir(DisplayState *s, int offset1, int offset2,
                        int embedding_level, int ch)
 {
-    int space, style, istab;
+    int space, style, istab, combining;
     EditState *e;
 
     style = (ch >> STYLE_SHIFT);
@@ -2391,9 +2457,17 @@ int display_char_bidir(DisplayState *s, int offset1, int offset2,
     ch = ch & ~STYLE_MASK;
     space = (ch == ' ');
     istab = (ch == '\t');
+    combining = (s->fragment_index >= 1 && is_combining(e->screen, ch));
+    if (combining) {
+        /* must be in the same fragment as the previous char */
+        space = s->last_space;
+        style = s->last_style;
+        embedding_level = s->last_embedding_level;
+    }
     /* a fragment is a part of word where style/embedding_level do not
        change. For TAB, only one fragment containing it is sent */
     if ((s->fragment_index >= MAX_WORD_SIZE) ||
+        (!combining && s->fragment_index >= MAX_WORD_SIZE - MAX_COMBINING) ||
         istab ||
         (s->fragment_index >= 1 && 
          (space != s->last_space ||
@@ -2678,6 +2752,11 @@ int text_display(EditState *s, DisplayState *ds, int offset)
     FriBidiCharType base;
     unsigned int colored_chars[COLORED_MAX_LINE_SIZE];
     int char_index, colored_nb_chars;
+    int max_char, nb_combining, combining;
+
+    /* the X11 fonts are limited to 16 bits and the style is stored in
+       the high bits of the chars */
+    max_char = (s->screen->media & CSS_MEDIA_TTY) ? CHAR_MASK : 0xffff;
 
     line_num = 0; /* avoid warning */
     if (s->line_numbers || s->colorize_func) {
@@ -2739,6 +2818,9 @@ int text_display(EditState *s, DisplayState *ds, int offset)
     
     bd = embeds + 1;
     char_index = 0;
+    /* number of combining chars on the previous char, or -1 if they
+       cannot be drawn on it */
+    nb_combining = -1;
     for(;;) {
         offset0 = offset;
         if (offset >= s->b->total_size) {
@@ -2757,17 +2839,27 @@ int text_display(EditState *s, DisplayState *ds, int offset)
                 bd++;
             embedding_level = bd[0].level;
             /* XXX: use embedding level for all cases ? */
+            combining = is_combining(s->screen, c);
             if (c < ' ' && c != '\t') {
                 display_printf(ds, offset0, offset, "^%c", '@' + c);
+                nb_combining = -1;
             } else if (is_raw_byte(c)) {
                 display_printf(ds, offset0, offset, "\\x%02x", c & 0xff);
-            } else if (c >= 0x10000) {
+                nb_combining = -1;
+            } else if (c > max_char ||
+                       (c >= 128 && c < 128 + 32) ||
+                       (s->screen->charset != &charset_utf8 && c >= 256) ||
+                       (combining && (nb_combining < 0 ||
+                                      nb_combining >= MAX_COMBINING))) {
                 /* currently, we cannot display these chars */
-                display_printf(ds, offset0, offset, "\\U%08x", c);
-            } else if ((c >= 128 && c < 128 + 32) ||
-                       (s->screen->charset != &charset_utf8 && c >= 256)) {
-                display_printf(ds, offset0, offset, "\\u%04x", c);
+                display_printf(ds, offset0, offset,
+                               c >= 0x10000 ? "\\U%08x" : "\\u%04x", c);
+                nb_combining = -1;
             } else {
+                if (combining)
+                    nb_combining++;
+                else
+                    nb_combining = (c == '\t') ? -1 : 0;
                 if (char_index < colored_nb_chars)
                     c = colored_chars[char_index];
                 display_char_bidir(ds, offset0, offset, embedding_level, c);

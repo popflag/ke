@@ -31,11 +31,24 @@
 
 #include "qe.h"
 
+/* compared with memcmp(), so there must be no padding */
 typedef struct TTYChar {
-    unsigned short ch;
-    unsigned char bgcolor;
-    unsigned char fgcolor;
+    unsigned int ch; /* unicode char or TTY_CHAR_xxx */
+    unsigned short bgcolor;
+    unsigned short fgcolor;
 } TTYChar;
+
+#define TTY_CHAR_NONE    0xffffffff /* second column of a wide char */
+#define TTY_CHAR_CLUSTER 0x200000   /* + index in TTYState.clusters */
+
+/* A char followed by its combining chars. As the cells only contain
+   the index, identical clusters must share the same entry. */
+typedef struct TTYCluster {
+    int len; /* 0 if free */
+    unsigned int chars[1 + MAX_COMBINING];
+} TTYCluster;
+
+#define MAX_CLUSTERS 2048
 
 enum InputState {
     IS_NORM,
@@ -50,6 +63,7 @@ typedef struct TTYState {
     unsigned char *line_updated;
     struct termios oldtty;
     int cursor_x, cursor_y;
+    TTYCluster clusters[MAX_CLUSTERS];
     /* input handling */
     enum InputState input_state;
     int input_param;
@@ -223,7 +237,7 @@ static void tty_resize(int sig)
 {
     QEditScreen *s = tty_screen;
     TTYState *ts = s->private;
-    int size;
+    int size, i;
 
     if (sig == -1) {
         tty_get_screen_size(&s->width, &s->height);
@@ -243,7 +257,12 @@ static void tty_resize(int sig)
     ts->line_updated = realloc(ts->line_updated, s->height);
     
     memset(ts->old_screen, 0, size);
-    memset(ts->screen, ' ', size);
+    for(i = 0; i < s->width * s->height; i++) {
+        ts->screen[i].ch = ' ';
+        ts->screen[i].bgcolor = 0;
+        ts->screen[i].fgcolor = 7;
+    }
+    memset(ts->clusters, 0, sizeof(ts->clusters));
     memset(ts->line_updated, 1, s->height);
 
     s->clip_x1 = 0;
@@ -452,30 +471,6 @@ static void term_close_font(QEditScreen *s, QEFont *font)
     free(font);
 }
 
-/*
- * Modified implementation of wcwidth() from Markus Kuhn. We do not
- * handle non spacing and enclosing combining characters and control
- * chars.  
- */
-
-static int term_glyph_width(QEditScreen *s, unsigned int ucs)
-{
-  /* fast test for majority of non-wide scripts */
-  if (ucs < 0x900)
-    return 1;
-
-  return 1 +
-    ((ucs >= 0x1100 && ucs <= 0x115f) || /* Hangul Jamo */
-     (ucs >= 0x2e80 && ucs <= 0xa4cf && (ucs & ~0x0011) != 0x300a &&
-      ucs != 0x303f) ||                  /* CJK ... Yi */
-     (ucs >= 0xac00 && ucs <= 0xd7a3) || /* Hangul Syllables */
-     (ucs >= 0xf900 && ucs <= 0xfaff) || /* CJK Compatibility Ideographs */
-     (ucs >= 0xfe30 && ucs <= 0xfe6f) || /* CJK Compatibility Forms */
-     (ucs >= 0xff00 && ucs <= 0xff5f) || /* Fullwidth Forms */
-     (ucs >= 0xffe0 && ucs <= 0xffe6)
-     );
-}
-
 static void term_text_metrics(QEditScreen *s, QEFont *font, 
                               QECharMetrics *metrics,
                               const unsigned int *str, int len)
@@ -485,10 +480,66 @@ static void term_text_metrics(QEditScreen *s, QEFont *font,
     metrics->font_descent = font->descent;
     x = 0;
     for(i=0;i<len;i++)
-        x += term_glyph_width(s, str[i]);
+        x += unicode_char_width(str[i]);
     metrics->width = x;
 }
         
+/* free the clusters which are no longer on the screen. 'old_screen' is
+   also used: otherwise a modified cell could keep the same index and
+   would not be redrawn. */
+static void tty_free_clusters(QEditScreen *s)
+{
+    TTYState *ts = s->private;
+    unsigned char used[MAX_CLUSTERS];
+    unsigned int n;
+    int i;
+
+    memset(used, 0, sizeof(used));
+    for(i = 0; i < s->width * s->height; i++) {
+        n = ts->screen[i].ch - TTY_CHAR_CLUSTER;
+        if (n < MAX_CLUSTERS)
+            used[n] = 1;
+        n = ts->old_screen[i].ch - TTY_CHAR_CLUSTER;
+        if (n < MAX_CLUSTERS)
+            used[n] = 1;
+    }
+    for(i = 0; i < MAX_CLUSTERS; i++) {
+        if (!used[i])
+            ts->clusters[i].len = 0;
+    }
+}
+
+/* return the cell value for a char followed by combining chars */
+static unsigned int tty_get_cluster(QEditScreen *s,
+                                    const unsigned int *str, int len)
+{
+    TTYState *ts = s->private;
+    TTYCluster *p, *p_free;
+    int i, pass;
+
+    if (len > 1 + MAX_COMBINING)
+        len = 1 + MAX_COMBINING;
+    for(pass = 0; pass < 2; pass++) {
+        p_free = NULL;
+        for(i = 0; i < MAX_CLUSTERS; i++) {
+            p = &ts->clusters[i];
+            if (p->len == len &&
+                !memcmp(p->chars, str, len * sizeof(unsigned int)))
+                return TTY_CHAR_CLUSTER + i;
+            if (p->len == 0 && !p_free)
+                p_free = p;
+        }
+        if (p_free) {
+            p_free->len = len;
+            memcpy(p_free->chars, str, len * sizeof(unsigned int));
+            return TTY_CHAR_CLUSTER + (p_free - ts->clusters);
+        }
+        tty_free_clusters(s);
+    }
+    /* too many clusters: only display the base char */
+    return str[0];
+}
+
 static void term_draw_text(QEditScreen *s, QEFont *font, 
                            int x, int y, const unsigned int *str, int len,
                            QEColor color)
@@ -513,7 +564,7 @@ static void term_draw_text(QEditScreen *s, QEFont *font,
         while (len > 0) {
             cc = *str++;
             len--;
-            w = term_glyph_width(s, cc);
+            w = unicode_char_width(cc);
             x += w;
             if (x >= s->clip_x1) {
                 /* now we are on the screen. need to put spaces for
@@ -533,21 +584,32 @@ static void term_draw_text(QEditScreen *s, QEFont *font,
     } else {
         ptr += x;
     }
-    for (; len > 0; len--) {
-        cc = *str++;
-        w = term_glyph_width(s, cc);
-        /* XXX: would need to put spacs for wide chars */
-        if (x + w > s->clip_x2) 
+    for (; len > 0; str += n, len -= n) {
+        cc = str[0];
+        w = unicode_char_width(cc);
+        n = 1;
+        while (n < len && unicode_char_width(str[n]) == 0)
+            n++;
+        if (w == 0)
+            continue; /* no previous char */
+        if (x + w > s->clip_x2) {
+            /* put spaces for a partially clipped wide char */
+            for(; x < s->clip_x2; x++) {
+                ptr->fgcolor = fgcolor;
+                ptr->ch = ' ';
+                ptr++;
+            }
             break;
+        }
+        if (n > 1)
+            cc = tty_get_cluster(s, str, n);
         ptr->fgcolor = fgcolor;
         ptr->ch = cc;
         ptr++;
-        n = w - 1;
-        while (n > 0) {
+        if (w == 2) {
             ptr->fgcolor = fgcolor;
-            ptr->ch = 0xffff;
+            ptr->ch = TTY_CHAR_NONE;
             ptr++;
-            n--;
         }
         x += w;
     }
@@ -558,52 +620,95 @@ static void term_set_clip(QEditScreen *s,
 {
 }
 
+/* output one char which uses 'width' columns */
+static void tty_output_char(QEditScreen *s, unsigned int c, int width)
+{
+    unsigned char buf[MAX_CHAR_BYTES + 1], *q;
+
+    if (c < 32 || (c >= 127 && c < 128 + 32) || (c >= 0xd800 && c < 0xe000)) {
+        /* do not display escape codes or invalid codes */
+        putchar('.');
+        return;
+    }
+    q = s->charset->encode_func(s->charset, buf, c);
+    if (q) {
+        fwrite(buf, 1, q - buf, stdout);
+    } else {
+        while (width-- > 0)
+            putchar('?');
+    }
+}
+
 static void term_flush(QEditScreen *s)
 {
     TTYState *ts = s->private;
     TTYChar *ptr, *optr;
-    int x, y, bgcolor, fgcolor;
-    char buf[10];
+    const unsigned int *chars;
+    int x, y, w, i, len, bgcolor, fgcolor;
     unsigned int cc;
 
     bgcolor = -1;
     fgcolor = -1;
             
     for(y=0;y<s->height;y++) {
-        if (ts->line_updated[y]) {
-            ts->line_updated[y] = 0;
-            ptr = ts->screen + y * s->width;
-            optr = ts->old_screen + y * s->width;
+        if (!ts->line_updated[y])
+            continue;
+        ts->line_updated[y] = 0;
+        ptr = ts->screen + y * s->width;
+        optr = ts->old_screen + y * s->width;
+        if (memcmp(ptr, optr, sizeof(TTYChar) * s->width) == 0)
+            continue;
 
-            if (memcmp(ptr, optr, sizeof(TTYChar) * s->width) != 0) {
-                /* XXX: currently, we update the whole line */
-                printf("\033[%d;%dH", y + 1, 1);
-                for(x=0;x<s->width;x++) {
-                    cc = ptr->ch;
-                    if (cc != 0xffff) {
-                        /* output attributes */
-                        if (((fgcolor != ptr->fgcolor && cc != ' ') ||
-                             (bgcolor != ptr->bgcolor))) {
-                            fgcolor = ptr->fgcolor;
-                            bgcolor = ptr->bgcolor;
-                            printf("\033[;%d;%dm", 
-                                   30 + fgcolor, 40 + bgcolor);
-                        }
-                        /* do not display escape codes or invalid codes */
-                        if (cc < 32 || (cc >= 128 && cc < 128 + 32)) {
-                            buf[0] = '.';
-                            buf[1] = '\0';
-                        } else {
-                            unicode_to_charset((unsigned char *)buf, 
-                                               cc, s->charset);
-                        }
-                        printf("%s", buf);
-                    }
-                    /* update old screen data */
-                    *optr++ = *ptr++;
-                }
+        /* XXX: currently, we update the whole line */
+        printf("\033[%d;%dH", y + 1, 1);
+        for(x = 0; x < s->width; x += w) {
+            cc = ptr[x].ch;
+            chars = &cc;
+            len = 1;
+            if (cc == TTY_CHAR_NONE) {
+                /* the first column was overwritten */
+                cc = ' ';
+            } else if (cc >= TTY_CHAR_CLUSTER) {
+                chars = ts->clusters[cc - TTY_CHAR_CLUSTER].chars;
+                len = ts->clusters[cc - TTY_CHAR_CLUSTER].len;
+            }
+            w = unicode_char_width(chars[0]);
+            if (w == 2 &&
+                (x + 1 >= s->width || ptr[x + 1].ch != TTY_CHAR_NONE)) {
+                /* the second column was overwritten */
+                cc = ' ';
+                chars = &cc;
+                len = 1;
+                w = 1;
+            } else if (w == 0) {
+                w = 1;
+            }
+
+            /* output attributes */
+            if ((fgcolor != ptr[x].fgcolor && cc != ' ') ||
+                bgcolor != ptr[x].bgcolor) {
+                fgcolor = ptr[x].fgcolor;
+                bgcolor = ptr[x].bgcolor;
+                printf("\033[;%d;%dm", 30 + fgcolor, 40 + bgcolor);
+            }
+
+            if (s->charset == &charset_utf8 &&
+                (len > 1 || unicode_width_varies(chars[0]))) {
+                /* The terminal may move its cursor by another number
+                   of columns: erase the cell, then put the cursor
+                   where we want after the char. */
+                printf("%*s\033[%d;%dH", w, "", y + 1, x + 1);
+                for(i = 0; i < len; i++)
+                    tty_output_char(s, chars[i], w);
+                if (x + w < s->width)
+                    printf("\033[%d;%dH", y + 1, x + w + 1);
+            } else {
+                for(i = 0; i < len; i++)
+                    tty_output_char(s, chars[i], w);
             }
         }
+        /* update old screen data */
+        memcpy(optr, ptr, sizeof(TTYChar) * s->width);
     }
 
     printf("\033[%d;%dH", ts->cursor_y + 1, ts->cursor_x + 1);
