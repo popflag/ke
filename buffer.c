@@ -1383,25 +1383,30 @@ int eb_get_line(EditBuffer *b, unsigned int *buf, int buf_size,
 int eb_get_strline(EditBuffer *b, char *buf, int buf_size,
                    int *offset_ptr)
 {
-    int c;
-    char *buf_ptr, *buf_end;
+    unsigned char cbuf[MAX_CHAR_BYTES + 1];
+    int c, len, pos, full;
     int offset;
-    
+
     offset = *offset_ptr;
 
-    /* record line */
-    buf_ptr = buf;
-    buf_end = buf + buf_size - 1;
+    /* record line, without cutting a char */
+    pos = 0;
+    full = 0;
     for(;;) {
         c = eb_nextc(b, offset, &offset);
         if (c == '\n')
             break;
-        if (buf_ptr < buf_end)
-            *buf_ptr++ = c;
+        len = unicode_to_charset(cbuf, c, b->charset);
+        if (pos + len >= buf_size)
+            full = 1;
+        if (!full) {
+            memcpy(buf + pos, cbuf, len);
+            pos += len;
+        }
     }
-    *buf_ptr = '\0';
+    buf[pos] = '\0';
     *offset_ptr = offset;
-    return buf_ptr - buf;
+    return pos;
 }
 
 int eb_goto_bol(EditBuffer *b, int offset)

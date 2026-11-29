@@ -812,8 +812,9 @@ static void do_compile_error(EditState *s, int dir)
     EditState *e;
     EditBuffer *b;
     int offset, offset1, found_offset;
-    char filename[1024], *q;
-    int line_num, c;
+    char filename[1024];
+    unsigned char cbuf[MAX_CHAR_BYTES + 1];
+    int line_num, c, len, pos;
 
     b = eb_find("*compilation*");
     if (!b) {
@@ -856,24 +857,27 @@ static void do_compile_error(EditState *s, int dir)
     find_error:
         found_offset = offset;
         /* extract filename */
-        q = filename;
+        pos = 0;
         for(;;) {
             c = eb_nextc(b, offset, &offset);
             if (c == '\n' || c == '\t' || c == ' ')
                 goto next_line;
             if (c == ':')
                 break;
-            if ((q - filename) < sizeof(filename) - 1)
-                *q++ = c;
+            len = unicode_to_charset(cbuf, c, b->charset);
+            if (pos + len < sizeof(filename)) {
+                memcpy(filename + pos, cbuf, len);
+                pos += len;
+            }
         }
-        *q = '\0';
+        filename[pos] = '\0';
         /* extract line number */
         line_num = 0;
         for(;;) {
             c = eb_nextc(b, offset, &offset);
             if (c == ':')
                 break;
-            if (!isdigit(c))
+            if (c < '0' || c > '9')
                 goto next_line;
             line_num = line_num * 10 + c - '0';
         }
