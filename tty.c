@@ -67,9 +67,7 @@ typedef struct TTYState {
     /* input handling */
     enum InputState input_state;
     int input_param;
-    int utf8_state;
-    int utf8_index;
-    unsigned char buf[10];
+    UTF8Stream utf8_stream;
 } TTYState;
 
 static void tty_resize(int sig);
@@ -181,22 +179,7 @@ static int term_init(QEditScreen *s, int w, int h)
     
     tcsetattr (0, TCSANOW, &tty);
 
-#if 0
-    /* test UTF8 support by looking at the cursor position (idea from
-       Ricardas Cepas <rch@pub.osf.lt>). Since uClibc actually tests
-       to ensure that the format string is a valid multibyte sequence
-       in the current locale (ANSI/ISO C99), use a format specifer of
-       %s to avoid printf() failing with EILSEQ. */
-    printf ("%s", "\030\032" "\r\xEF\x81\x81" "\033[6n\033D");
-    scanf ("\033[%u;%u", &y, &x);/* get cursor position */
-    printf("\033[1F" "\033[%uX", (x-1)); /* go back; erase 1 or 3 char */
-    s->charset = &charset_8859_1;
-    if (x == 2) {
-        s->charset = &charset_utf8;
-    }
-#else
-    s->charset = &charset_8859_1;
-#endif
+    s->charset = get_locale_charset();
 
     atexit(term_exit);
 
@@ -293,31 +276,10 @@ static int term_is_user_input_pending(QEditScreen *s)
         return 0;
 }
 
-static void tty_read_handler(void *opaque)
+static void tty_handle_char(TTYState *ts, int ch)
 {
-    QEditScreen *s = opaque;
-    TTYState *ts = s->private;
-    int ch;
     QEEvent ev1, *ev = &ev1;
 
-    if (read(0, ts->buf + ts->utf8_index, 1) != 1)
-        return;
-
-    /* charset handling */
-    if (s->charset == &charset_utf8) {
-        if (ts->utf8_state == 0) {
-            const char *p;
-            p = (const char *)ts->buf;
-            ch = utf8_decode(&p);
-        } else {
-            ts->utf8_state = utf8_length[ts->buf[0]] - 1;
-            ts->utf8_index = 0;
-            return;
-        }
-    } else {
-        ch = ts->buf[0];
-    }
-        
     switch(ts->input_state) {
     case IS_NORM:
         if (ch == '\033')
@@ -338,7 +300,7 @@ static void tty_read_handler(void *opaque)
         }
         break;
     case IS_CSI:
-        if (!isdigit(ch)) {
+        if (ch < '0' || ch > '9') {
             ts->input_state = IS_NORM;
             switch(ch) {
             case '~':
@@ -376,6 +338,26 @@ static void tty_read_handler(void *opaque)
         }
         break;
     }
+}
+
+static void tty_read_handler(void *opaque)
+{
+    QEditScreen *s = opaque;
+    TTYState *ts = s->private;
+    unsigned char byte;
+    int chars[2], i, n;
+
+    if (read(0, &byte, 1) != 1)
+        return;
+
+    if (s->charset == &charset_utf8) {
+        n = utf8_stream_decode(&ts->utf8_stream, byte, chars);
+    } else {
+        chars[0] = byte;
+        n = 1;
+    }
+    for(i = 0; i < n; i++)
+        tty_handle_char(ts, chars[i]);
 }
 
 static inline int color_dist(unsigned int c1, unsigned c2)

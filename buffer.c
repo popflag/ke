@@ -448,7 +448,7 @@ EditBuffer *eb_new(const char *name, int flags)
     b->next = qs->first_buffer;
     qs->first_buffer = b;
 
-    eb_set_charset(b, &charset_8859_1);
+    eb_set_charset(b, &charset_utf8);
     
     /* add mark move callback */
     eb_add_callback(b, eb_offset_callback, &b->mark);

@@ -247,6 +247,29 @@ int utf8_to_unicode(unsigned int *dest, int dest_length,
     return uq - dest;
 }
 
+/* Add one byte to the stream. Return the number of decoded chars
+   stored in 'chars'. There can be two of them because a byte which
+   interrupts a sequence gives INVALID_CHAR and is then decoded as the
+   start of a new char. */
+int utf8_stream_decode(UTF8Stream *s, int byte, int chars[2])
+{
+    const char *p;
+    int n;
+
+    n = 0;
+    if (s->len > 0 && (byte < 0x80 || byte >= 0xc0)) {
+        chars[n++] = INVALID_CHAR;
+        s->len = 0;
+    }
+    s->buf[s->len++] = byte;
+    if (s->len == utf8_length[s->buf[0]]) {
+        p = (const char *)s->buf;
+        chars[n++] = utf8_decode(&p);
+        s->len = 0;
+    }
+    return n;
+}
+
 static void decode_utf8_init(CharsetDecodeState *s)
 {
     s->table = table_utf8;
@@ -321,34 +344,59 @@ void charset_decode_close(CharsetDecodeState *s)
     memset(s, 0, sizeof(CharsetDecodeState));
 }
 
-/* detect the charset. Actually only UTF8 is detected */
-QECharset *detect_charset (const unsigned char *buf, int size)
+/* detect the charset. Anything which is not valid UTF8 is assumed to
+   be 8859-1. If 'truncated' is true, the last char can be incomplete. */
+QECharset *detect_charset (const unsigned char *buf, int size, int truncated)
 {
-    int i, l, c, has_utf8;
+    const char *p, *p_end;
+    int len;
 
-    has_utf8 = 0;
-    for(i = 0; i < size;) {
-        c = buf[i++];
-        if ((c >= 0x80 && c < 0xc0) || c >= 0xfe)
-            goto no_utf8;
-        l = utf8_length[c];
-        while (l > 1) {
-            has_utf8 = 1;
-            if (i >= size)
-                break;
-            c = buf[i++];
-            if (!(c >= 0x80 && c < 0xc0)) {
-            no_utf8:
-                has_utf8 = 0;
-                break;
+    p = (const char *)buf;
+    p_end = p + size;
+    while (p < p_end) {
+        len = utf8_length[(unsigned char)*p];
+        if (len > p_end - p) {
+            /* incomplete char: only its continuation bytes can be checked */
+            if (!truncated)
+                return &charset_8859_1;
+            while (++p < p_end) {
+                if ((*p & 0xc0) != 0x80)
+                    return &charset_8859_1;
             }
-            l--;
+            break;
         }
+        if (is_raw_byte(utf8_decode_raw(&p)))
+            return &charset_8859_1;
     }
-    if (has_utf8)
-        return &charset_utf8;
-    else
+    return &charset_utf8;
+}
+
+/* Charset of the user locale. The environment is parsed instead of
+   using setlocale() because the locale may not be installed (common
+   with ssh), and because the byte oriented ctype calls need the "C"
+   locale. */
+QECharset *get_locale_charset(void)
+{
+    static const char * const vars[] = { "LC_ALL", "LC_CTYPE", "LANG" };
+    const char *str, *p;
+    char codeset[32];
+    int i;
+
+    str = NULL;
+    for(i = 0; i < sizeof(vars) / sizeof(vars[0]); i++) {
+        str = getenv(vars[i]);
+        if (str && *str)
+            break;
+    }
+    if (!str)
         return &charset_8859_1;
+    /* language[_territory][.codeset][@modifier] */
+    p = strchr(str, '.');
+    pstrcpy(codeset, sizeof(codeset), p ? p + 1 : str);
+    codeset[strcspn(codeset, "@")] = '\0';
+    if (find_charset(codeset) == &charset_utf8)
+        return &charset_utf8;
+    return &charset_8859_1;
 }
 
 /* Return the end of the encoded char or NULL if it does not exist in

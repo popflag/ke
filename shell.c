@@ -60,6 +60,7 @@ typedef struct ShellState {
     int state;
     int on_right_half; /* true if the cursor is on the second column
                           of the wide char at cur_offset */
+    UTF8Stream utf8_stream;
     EditBuffer *b;
     EditBuffer *b_color; /* color buffer, one byte per char */
     int is_shell; /* only used to display final message */
@@ -185,6 +186,7 @@ static void tty_init(ShellState *s)
 {
     s->state = TTY_STATE_NORM;
     s->on_right_half = 0;
+    s->utf8_stream.len = 0;
     s->cur_offset = 0;
     s->def_color = TTY_GET_COLOR(7, 0);
     s->color = s->def_color;
@@ -618,13 +620,21 @@ static void shell_read_cb(void *opaque)
 {
     ShellState *s = opaque;
     unsigned char buf[1024];
-    int len, i;
+    int len, i, j, n, chars[2];
 
     len = read(s->pty_fd, buf, sizeof(buf));
     if (len <= 0)
         return;
     
-    for(i=0;i<len;i++) tty_emulate(s, buf[i]);
+    for(i=0;i<len;i++) {
+        if (s->b->charset == &charset_utf8) {
+            n = utf8_stream_decode(&s->utf8_stream, buf[i], chars);
+            for(j=0;j<n;j++)
+                tty_emulate(s, chars[j]);
+        } else {
+            tty_emulate(s, buf[i]);
+        }
+    }
 
     /* now we do some refresh */
     edit_display(&qe_state);
@@ -713,6 +723,7 @@ EditBuffer *new_shell_buffer(const char *name,
     if (!b)
         return NULL;
     set_buffer_name(b, name); /* ensure that the name is unique */
+    eb_set_charset(b, get_locale_charset());
 
     s = malloc(sizeof(ShellState));
     if (!s) {
@@ -834,10 +845,11 @@ void shell_write_char(EditState *e, int c)
 {
     if (e->interactive) {
         ShellState *s = e->b->priv_data;
-        char ch;
+        unsigned char buf[MAX_CHAR_BYTES + 1];
+        int len;
     
-        ch = c;
-        tty_write(s, &ch, 1);
+        len = unicode_to_charset(buf, c, e->b->charset);
+        tty_write(s, (char *)buf, len);
     } else {
         switch(c) {
         case 4:

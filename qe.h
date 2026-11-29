@@ -244,6 +244,16 @@ extern unsigned char utf8_length[256];
 int utf8_to_unicode(unsigned int *dest, int dest_length, 
                     const char *str);
 
+/* incremental UTF8 decoder, for input received byte by byte */
+typedef struct UTF8Stream {
+    unsigned char buf[MAX_CHAR_BYTES];
+    int len;
+} UTF8Stream;
+
+int utf8_stream_decode(UTF8Stream *s, int byte, int chars[2]);
+
+QECharset *get_locale_charset(void);
+
 QECharset *find_charset(const char *str);
 void charset_decode_init(CharsetDecodeState *s, QECharset *charset);
 void charset_decode_close(CharsetDecodeState *s);
@@ -264,7 +274,7 @@ static inline int charset_decode(CharsetDecodeState *s, const unsigned char **pp
     return c;
 }
 
-QECharset *detect_charset (const unsigned char *buf, int size);
+QECharset *detect_charset (const unsigned char *buf, int size, int truncated);
 
 void decode_8bit_init(CharsetDecodeState *s);
 unsigned char *encode_8bit(QECharset *charset, unsigned char *q, int c);

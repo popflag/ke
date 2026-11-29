@@ -4449,7 +4449,7 @@ static ModeDef *probe_mode(EditState *s, int mode, uint8_t *buf, int len)
 
 static void do_load1(EditState *s, const char *filename1, int kill_buffer)
 {
-    unsigned char buf[1025];
+    unsigned char buf[4097];
     char filename[1024];
     int mode, buf_size;
     ModeDef *selected_mode;
@@ -4519,7 +4519,8 @@ static void do_load1(EditState *s, const char *filename1, int kill_buffer)
 
     /* autodetect buffer charset (could move it to raw buffer loader) */
     if (bdt == &raw_data_type) 
-        eb_set_charset(b, detect_charset(buf, buf_size));
+        eb_set_charset(b, detect_charset(buf, buf_size,
+                                         buf_size == sizeof(buf) - 1));
 
     /* now we can set the mode */
     do_set_mode_file(s, selected_mode, NULL, f);
@@ -5069,8 +5070,8 @@ void do_isearch(EditState *s, int dir)
     isearch_display(is);
 }
 
-/* convert 'str', which has the charset of the buffer, to chars, or to
-   bytes in hex mode. Return -1 if it is too long. */
+/* convert the UTF8 string 'str' to chars, or to bytes in hex mode.
+   Return -1 if it is too long. */
 static int search_to_chars(EditState *s, unsigned int *dst, int dst_size,
                            const char *str)
 {
@@ -5080,7 +5081,7 @@ static int search_to_chars(EditState *s, unsigned int *dst, int dst_size,
     v = 0;
     hex_nibble = 0;
     while (*str != '\0') {
-        c = charset_decode(&s->b->charset_state, (const u8 **)&str);
+        c = utf8_decode_raw(&str);
         if (s->hex_mode) {
             h = to_hex(c);
             if (h < 0)
