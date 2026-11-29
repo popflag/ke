@@ -37,4 +37,4 @@ $tcc $tcc_opts $libs -DHAVE_QE_CONFIG_H -DQE_VERSION=\"0.3tcc\" -Iliburlio -- \
            liburlio/cutils.c liburlio/urlmisc.c liburlio/mem.c \
            liburlio/urlio.c liburlio/file.c liburlio/dns.c \
            liburlio/tcp.c liburlio/http.c \
-           qe_modules.c -- $*
+           unicode_data.c qe_modules.c -- $*

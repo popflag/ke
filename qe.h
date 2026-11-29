@@ -272,6 +272,12 @@ unsigned char *encode_8bit(QECharset *charset, unsigned char *q, int c);
 unsigned char *charset_encode(QECharset *charset, unsigned char *buf, int c);
 int unicode_to_charset(unsigned char *buf, unsigned int c, QECharset *charset);
 
+/* unicode_data.c */
+int unicode_char_width(unsigned int c);
+int unicode_width_varies(unsigned int c);
+unsigned int unicode_toupper(unsigned int c);
+unsigned int unicode_tolower(unsigned int c);
+
 /* arabic.c */
 int arab_join(unsigned int *line, unsigned int *ctog, int len);
 

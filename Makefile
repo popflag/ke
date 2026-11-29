@@ -54,7 +54,8 @@ LIBS+=-lm
 TARGETS+=qe$(EXE) qe-doc.html
 
 OBJS=qe.o charset.o buffer.o \
-     input.o unicode_join.o display.o util.o hex.o list.o cutils.o
+     input.o unicode_join.o display.o util.o hex.o list.o cutils.o \
+     unicode_data.o
 ifndef CONFIG_WIN32
 OBJS+= unix.o tty.o 
 endif
@@ -190,7 +191,7 @@ FILES=Changelog COPYING README TODO qe.1 config.eg \
 Makefile qe.tcc qemacs.spec \
 hex.c charset.c qe.c qe.h tty.c \
 html.c indic.c unicode_join.c input.c qeconfig.h \
-unihex.c arabic.c kmaptoqe.c util.c \
+unicode_data.c tools/gen-unicode-data.py unihex.c arabic.c kmaptoqe.c util.c \
 bufed.c qestyles.h x11.c buffer.c ligtoqe.c \
 qfribidi.c clang.c latex-mode.c xml.c dired.c list.c qfribidi.h html2png.c \
 charsetmore.c charset_table.c cptoqe.c \
