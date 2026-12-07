@@ -27,14 +27,19 @@ if [ "$1" = "-b" ] ; then
   shift
 fi
 
+srcs="qe.c charset.c buffer.c input.c unicode_join.c \
+      qfribidi.c \
+      display.c tty.c util.c hex.c list.c \
+      clang.c shell.c \
+      css.c cssparse.c xmlparse.c html.c html_style.c \
+      x11.c \
+      liburlio/cutils.c liburlio/urlmisc.c liburlio/mem.c \
+      liburlio/urlio.c liburlio/file.c liburlio/dns.c \
+      liburlio/tcp.c liburlio/http.c \
+      unicode_data.c"
+
+# the modules are initialized in the order of the files
+sh tools/gen-modules.sh $srcs > qe_modules.c || exit 1
+
 $tcc $tcc_opts $libs -DHAVE_QE_CONFIG_H -DQE_VERSION=\"0.3tcc\" -Iliburlio -- \
-           qe.c charset.c buffer.c input.c unicode_join.c \
-           qfribidi.c \
-           display.c tty.c util.c hex.c list.c \
-           clang.c shell.c \
-           css.c cssparse.c xmlparse.c html.c html_style.c \
-           x11.c \
-           liburlio/cutils.c liburlio/urlmisc.c liburlio/mem.c \
-           liburlio/urlio.c liburlio/file.c liburlio/dns.c \
-           liburlio/tcp.c liburlio/http.c \
-           unicode_data.c qe_modules.c -- $*
+           $srcs qe_modules.c -- $*
