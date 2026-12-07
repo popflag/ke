@@ -73,6 +73,30 @@ static void update_page(Page *p)
     p->flags &= ~(PG_VALID_POS | PG_VALID_CHAR | PG_VALID_COLORS);
 }
 
+/* In UTF8, the cached char counts of a page also depend on the bytes
+   near it in the other pages (see utf8_char_size()). Must be called
+   after [start, end) has been modified, or with start == end after a
+   deletion. */
+static void eb_invalidate_pos(EditBuffer *b, int start, int end)
+{
+    Page *p, *p_end;
+    int offset;
+
+    if (b->charset != &charset_utf8)
+        return;
+    start -= MAX_CHAR_BYTES;
+    end += MAX_CHAR_BYTES;
+    offset = 0;
+    p = b->page_table;
+    p_end = p + b->nb_pages;
+    while (p < p_end && offset < end) {
+        if (offset + p->size > start)
+            p->flags &= ~(PG_VALID_POS | PG_VALID_CHAR);
+        offset += p->size;
+        p++;
+    }
+}
+
 /* Read or write in the buffer. We must have 0 <= offset < b->total_size */
 static int eb_rw(EditBuffer *b, int offset, u8 *buf, int size1, int do_write)
 {
@@ -86,9 +110,11 @@ static int eb_rw(EditBuffer *b, int offset, u8 *buf, int size1, int do_write)
         return 0;
 
     size = size1;
-    if (do_write)
-	eb_addlog(b, LOGOP_WRITE, offset, size);	
-    
+    if (do_write) {
+	eb_addlog(b, LOGOP_WRITE, offset, size);
+        eb_invalidate_pos(b, offset, offset + size);
+    }
+
     p = find_page(b, &offset);
     while (size > 0) {
         len = p->size - offset;
@@ -180,9 +206,11 @@ static void eb_insert1(EditBuffer *b, int page_index, u8 *buf, int size)
 /* We must have : 0 <= offset <= b->total_size */
 static void eb_insert_lowlevel(EditBuffer *b, int offset, u8 *buf, int size)
 {
-    int len, len_out, page_index;
+    int len, len_out, page_index, start, end;
     Page *p;
 
+    start = offset;
+    end = offset + size;
     b->total_size += size;
 
     /* find the correct page */
@@ -225,6 +253,7 @@ static void eb_insert_lowlevel(EditBuffer *b, int offset, u8 *buf, int size)
 
     /* the page cache is no longer valid */
     b->cur_page = NULL;
+    eb_invalidate_pos(b, start, end);
 }
 
 /* Insert 'size bytes of 'src' buffer from position 'src_offset' into
@@ -235,12 +264,14 @@ void eb_insert_buffer(EditBuffer *dest, int dest_offset,
                       int size)
 {
     Page *p, *p_start, *q;
-    int size_start, len, n, page_index;
+    int size_start, len, n, page_index, start, end;
 
     if (size == 0)
         return;
 
     eb_addlog(dest, LOGOP_INSERT, dest_offset, size);
+    start = dest_offset;
+    end = dest_offset + size;
 
     /* insert the data from the first page if it is not completely
        selected */
@@ -324,6 +355,7 @@ void eb_insert_buffer(EditBuffer *dest, int dest_offset,
 
     /* the page cache is no longer valid */
     dest->cur_page = NULL;
+    eb_invalidate_pos(dest, start, end);
 }
 
 /* Insert 'size' bytes from 'buf' into 'b' at offset 'offset'. We must
@@ -341,12 +373,13 @@ void eb_insert(EditBuffer *b, int offset, u8 *buf, int size)
 /* We must have : 0 <= offset <= b->total_size */
 void eb_delete(EditBuffer *b, int offset, int size)
 {
-    int n, len;
+    int n, len, start;
     Page *del_start, *p;
 
     if (offset >= b->total_size)
         return;
 
+    start = offset;
     b->total_size -= size;
     eb_addlog(b, LOGOP_DELETE, offset, size);
 
@@ -392,6 +425,7 @@ void eb_delete(EditBuffer *b, int offset, int size)
 
     /* the page cache is no longer valid */
     b->cur_page = NULL;
+    eb_invalidate_pos(b, start, start);
 }
 
 /* flush the log */
