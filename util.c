@@ -372,7 +372,7 @@ int css_get_enum(const char *str, const char *enum_str)
     return -1;
 }
 
-unsigned short keycodes[] = {
+unsigned int keycodes[] = {
     KEY_LEFT,
     KEY_RIGHT,
     KEY_UP,
@@ -472,13 +472,16 @@ void keytostr(char *buf, int buf_size, int key)
             return;
         }
     }
-    if (key >= KEY_META(' ') && key <= KEY_META(127)) {
-        keytostr(buf1, sizeof(buf1), key & 0xff);
+    if (key & KEY_META_FLAG) {
+        keytostr(buf1, sizeof(buf1), key & ~KEY_META_FLAG);
         snprintf(buf, buf_size, "M-%s", buf1);
     } else if (key >= 1 && key <= 31) {
         snprintf(buf, buf_size, "C-%c", key + 'a' - 1);
     } else if (key >= KEY_F1 && key <= KEY_F12) {
         snprintf(buf, buf_size, "F%d", key - KEY_F1 + 1);
+    } else if (key >= KEY_SPECIAL_BASE) {
+        /* not a char: cannot be encoded in UTF8 */
+        snprintf(buf, buf_size, "key-%x", key);
     } else {
         char *q;
         q = utf8_encode(buf, key);

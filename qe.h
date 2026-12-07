@@ -321,11 +321,16 @@ enum QEEventType {
     QE_SELECTION_CLEAR_EVENT, /* request selection clear (X11 type selection) */
 };
 
-#define KEY_META(c) ((c) | 0xe000)
-#define KEY_ESC1(c) ((c) | 0xe100)
-#define KEY_CTRLX(c) ((c) | 0xe200)
-#define KEY_CTRLXRET(c) ((c) | 0xe300)
-#define KEY_CTRLH(c) ((c) | 0xe500)
+/* The special keys are above the Unicode chars, so that any char can
+   be typed. KEY_META() can be applied to any char or key. The other
+   prefixes are only used with chars < 0x100. */
+#define KEY_SPECIAL_BASE 0x110000
+#define KEY_META_FLAG    0x200000
+#define KEY_META(c) ((c) | KEY_META_FLAG)
+#define KEY_ESC1(c) ((c) | 0x110100)
+#define KEY_CTRLX(c) ((c) | 0x110200)
+#define KEY_CTRLXRET(c) ((c) | 0x110300)
+#define KEY_CTRLH(c) ((c) | 0x110500)
 #define KEY_CTRL(c) ((c) & 0x1f)
 #define KEY_UP    KEY_ESC1('A')
 #define KEY_DOWN  KEY_ESC1('B')
@@ -335,10 +340,10 @@ enum QEEventType {
 #define KEY_CTRL_DOWN  KEY_ESC1('b')
 #define KEY_CTRL_RIGHT KEY_ESC1('c')
 #define KEY_CTRL_LEFT  KEY_ESC1('d')
-#define KEY_CTRL_HOME  0xe402
-#define KEY_CTRL_END   0xe403
+#define KEY_CTRL_HOME  0x110402
+#define KEY_CTRL_END   0x110403
 #define KEY_TAB        KEY_CTRL('i')
-#define KEY_SHIFT_TAB  0xe404
+#define KEY_SHIFT_TAB  0x110404
 #define KEY_F1         KEY_ESC1(11)
 #define KEY_F2         KEY_ESC1(12)
 #define KEY_F3         KEY_ESC1(13)
@@ -362,9 +367,9 @@ enum QEEventType {
 #define KEY_RET        0x000d
 #define KEY_ESC        0x001b
 #define KEY_SPC        0x0020
-#define KEY_NONE       0xffff
-#define KEY_DEFAULT    0xe401 /* to handle all non special keys */
-#define KEY_SPECIAL(c) (((c) >= 0xe000 && (c) < 0xf000) || ((c) >= 0 && (c) < 32))
+#define KEY_NONE       0x1104ff
+#define KEY_DEFAULT    0x110401 /* to handle all non special keys */
+#define KEY_SPECIAL(c) ((c) >= KEY_SPECIAL_BASE || ((c) >= 0 && (c) < 32))
 
 typedef struct QEKeyEvent {
     enum QEEventType type;
@@ -887,8 +892,8 @@ void unget_key(int key);
 /* command definitions */
 
 typedef struct CmdDef {
-    unsigned short key;       /* normal key */
-    unsigned short alt_key;   /* alternate key */
+    unsigned int key;         /* normal key */
+    unsigned int alt_key;     /* alternate key */
     const char *name;
     union {
         void *func;
