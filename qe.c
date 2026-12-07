@@ -6343,7 +6343,6 @@ void qe_init(void *opaque)
     eb_init();
     charset_init();
     init_input_methods();
-    load_ligatures();
 
     /* init basic modules */
     qe_register_mode(&text_mode);
@@ -6467,6 +6466,11 @@ void qe_init(void *opaque)
                 dpy->name);
         exit(1);
     }
+
+    /* Terminals render combining sequences themselves. Font substitution
+       tables are only needed by graphical displays. */
+    if (!(global_screen.media & CSS_MEDIA_TTY))
+        load_ligatures();
 
     qe_event_init();
 
