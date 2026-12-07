@@ -620,7 +620,7 @@ static void shell_read_cb(void *opaque)
 {
     ShellState *s = opaque;
     unsigned char buf[1024];
-    int len, i, j, n, chars[2];
+    int len, i, j, n, chars[MAX_CHAR_BYTES];
 
     len = read(s->pty_fd, buf, sizeof(buf));
     if (len <= 0)

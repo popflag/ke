@@ -248,23 +248,29 @@ int utf8_to_unicode(unsigned int *dest, int dest_length,
 }
 
 /* Add one byte to the stream. Return the number of decoded chars
-   stored in 'chars'. There can be two of them because a byte which
-   interrupts a sequence gives INVALID_CHAR and is then decoded as the
-   start of a new char. */
-int utf8_stream_decode(UTF8Stream *s, int byte, int chars[2])
+   stored in 'chars'. As in utf8_decode_raw(), each byte of an invalid
+   sequence gives a RAW_BYTE(), so that the bytes are not lost and the
+   result does not depend on how the stream is split. A byte which
+   interrupts a sequence is then decoded as the start of a new char. */
+int utf8_stream_decode(UTF8Stream *s, int byte, int chars[MAX_CHAR_BYTES])
 {
-    const char *p;
-    int n;
+    const char *p, *p_end;
+    int i, n;
 
     n = 0;
     if (s->len > 0 && (byte < 0x80 || byte >= 0xc0)) {
-        chars[n++] = INVALID_CHAR;
+        for(i = 0; i < s->len; i++)
+            chars[n++] = RAW_BYTE(s->buf[i]);
         s->len = 0;
     }
     s->buf[s->len++] = byte;
     if (s->len == utf8_length[s->buf[0]]) {
+        /* if the sequence is invalid, the next bytes are continuation
+           bytes, so they are also returned as raw bytes */
         p = (const char *)s->buf;
-        chars[n++] = utf8_decode(&p);
+        p_end = p + s->len;
+        while (p < p_end)
+            chars[n++] = utf8_decode_raw(&p);
         s->len = 0;
     }
     return n;

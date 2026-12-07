@@ -250,7 +250,7 @@ typedef struct UTF8Stream {
     int len;
 } UTF8Stream;
 
-int utf8_stream_decode(UTF8Stream *s, int byte, int chars[2]);
+int utf8_stream_decode(UTF8Stream *s, int byte, int chars[MAX_CHAR_BYTES]);
 
 QECharset *get_locale_charset(void);
 

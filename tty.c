@@ -355,7 +355,7 @@ static void tty_read_handler(void *opaque)
     QEditScreen *s = opaque;
     TTYState *ts = s->private;
     unsigned char byte;
-    int chars[2], i, n;
+    int chars[MAX_CHAR_BYTES], i, n, c;
 
     if (read(0, &byte, 1) != 1)
         return;
@@ -366,8 +366,17 @@ static void tty_read_handler(void *opaque)
         chars[0] = byte;
         n = 1;
     }
-    for(i = 0; i < n; i++)
-        tty_handle_char(ts, chars[i]);
+    for(i = 0; i < n; i++) {
+        c = chars[i];
+        if (is_raw_byte(c)) {
+            /* an invalid sequence typed on the keyboard gives a
+               single U+FFFD */
+            if (i > 0 && is_raw_byte(chars[i - 1]))
+                continue;
+            c = INVALID_CHAR;
+        }
+        tty_handle_char(ts, c);
+    }
 }
 
 static inline int color_dist(unsigned int c1, unsigned c2)
