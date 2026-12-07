@@ -1134,13 +1134,15 @@ static void selection_send(XSelectionRequestEvent *rq)
     QEmacsState *qs = &qe_state;
     unsigned char *buf;
     XEvent ev;
-    EditBuffer *b;
+    EditBuffer *b, *b1;
+    Atom xa_utf8_string;
 
     if (xa_targets == None)
         xa_targets = XInternAtom (display, "TARGETS", False);
-   
+    xa_utf8_string = get_utf8_string_atom();
+
     ev.xselection.type      = SelectionNotify;
-    ev.xselection.property  = None;
+    ev.xselection.property  = None; /* means that the request failed */
     ev.xselection.display   = rq->display;
     ev.xselection.requestor = rq->requestor;
     ev.xselection.selection = rq->selection;
@@ -1148,33 +1150,39 @@ static void selection_send(XSelectionRequestEvent *rq)
     ev.xselection.time      = rq->time;
 
     if (rq->target == xa_targets) {
-	unsigned int target_list[2];
+        /* indicate which are supported types (Xlib uses longs for
+           the format 32) */
+        Atom target_list[3];
 
-        /* indicate which are supported types */
- 	target_list[0] = xa_targets;
- 	target_list[1] = XA_STRING;
-
- 	XChangeProperty (display, rq->requestor, rq->property,
- 			 xa_targets, 8*sizeof(target_list[0]), PropModeReplace,
- 			 (unsigned char *)target_list,
-			 sizeof(target_list)/sizeof(target_list[0]));
-    } else if (rq->target == XA_STRING) {
-        /* get qemacs yank buffer */
-       
-        b = qs->yank_buffers[qs->yank_current];
-        if (!b) 
-            return;
-        buf = malloc(b->total_size);
-        if (!buf)
-            return;
-        eb_read(b, 0, buf, b->total_size);
-       
+        target_list[0] = xa_targets;
+        target_list[1] = xa_utf8_string;
+        target_list[2] = XA_STRING;
         XChangeProperty (display, rq->requestor, rq->property,
-                         XA_STRING, 8, PropModeReplace,
-                         buf, b->total_size);
-        free(buf);
+                         XA_ATOM, 32, PropModeReplace,
+                         (unsigned char *)target_list,
+                         sizeof(target_list)/sizeof(target_list[0]));
+        ev.xselection.property = rq->property;
+    } else if (rq->target == xa_utf8_string || rq->target == XA_STRING) {
+        /* convert the qemacs yank buffer to the requested charset */
+        b = qs->yank_buffers[qs->yank_current];
+        b1 = eb_new("*selection*", BF_SYSTEM);
+        if (b && b1) {
+            eb_set_charset(b1, rq->target == XA_STRING ?
+                           &charset_8859_1 : &charset_utf8);
+            eb_insert_buffer_convert(b1, 0, b, 0, b->total_size);
+            buf = malloc(b1->total_size + 1);
+            if (buf) {
+                eb_read(b1, 0, buf, b1->total_size);
+                XChangeProperty (display, rq->requestor, rq->property,
+                                 rq->target, 8, PropModeReplace,
+                                 buf, b1->total_size);
+                free(buf);
+                ev.xselection.property = rq->property;
+            }
+        }
+        if (b1)
+            eb_free(b1);
     }
-    ev.xselection.property = rq->property;
     XSendEvent (display, rq->requestor, False, 0, &ev);
 }
 

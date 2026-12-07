@@ -11,6 +11,7 @@ current:
 - fill-paragraph does not delete non ASCII chars and counts the
   columns of wide chars
 - yank converts the text to the charset of the buffer
+- the X11 selection is exchanged in UTF8 if possible (UTF8_STRING)
 - the special key codes are above the Unicode chars, so that the chars
   of the private use area can be typed
 - added -charset option
