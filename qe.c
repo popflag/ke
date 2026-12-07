@@ -1240,13 +1240,14 @@ void do_return(EditState *s)
 
 void do_break(EditState *s)
 {
-    /* well, currently nothing needs to be aborted in global context */
+    s->region_active = 0;
 }
 
 /* block functions */
 void do_set_mark(EditState *s)
 {
     s->b->mark = s->offset;
+    s->region_active = 1;
 }
 
 EditBuffer *new_yank_buffer(void)
@@ -1302,6 +1303,7 @@ void do_kill_region(EditState *s, int kill)
         eb_delete(s->b, p1, len);
         s->offset = p1;
     }
+    s->region_active = 0;
     selection_activate(qs->screen);
 }
 
@@ -2437,7 +2439,7 @@ int display_char_bidir(DisplayState *s, int offset1, int offset2,
 
     /* special code to colorize block */
     e = s->edit_state;
-    if (e->show_selection) {
+    if (e->show_selection || e->region_active) {
         int mark = e->b->mark;
         int offset = e->offset;
         
@@ -3693,6 +3695,15 @@ void put_status(EditState *s, const char *fmt, ...)
     }
 }
 
+/* Editing ends the keyboard selection, including changes from other windows. */
+static void region_modified(EditBuffer *b, void *opaque,
+                            enum LogOperation op, int offset, int size)
+{
+    EditState *s = opaque;
+
+    s->region_active = 0;
+}
+
 void switch_to_buffer(EditState *s, EditBuffer *b)
 {
     QEmacsState *qs = &qe_state;
@@ -3702,7 +3713,9 @@ void switch_to_buffer(EditState *s, EditBuffer *b)
     ModeDef *mode;
 
     b1 = s->b;
+    s->region_active = 0;
     if (b1) {
+        eb_free_callback(b1, region_modified, s);
         /* save old buffer data if no other window uses the buffer */
         for(e = qs->first_window; e != NULL; e = e->next_window) {
             if (e != s && e->b == b1)
@@ -3721,6 +3734,7 @@ void switch_to_buffer(EditState *s, EditBuffer *b)
     s->b = b;
     
     if (b) {
+        eb_add_callback(b, region_modified, s);
         /* try to restore saved data from another window or from the
            buffer saved data */
         for(e = qs->first_window; e != NULL; e = e->next_window) {
@@ -5056,6 +5070,7 @@ void do_isearch(EditState *s, int dir)
     is = malloc(sizeof(ISearchState));
     if (!is)
         return;
+    s->region_active = 0;
     is->s = s;
     is->start_offset = s->offset;
     is->dir = dir;
@@ -5785,6 +5800,7 @@ void mouse_event(QEEvent *ev)
                 mouse_y >= e->ytop && mouse_y < e->ytop + e->height) {
                 if (e->mode->mouse_goto) {
                     save_selection();
+                    e->region_active = 0;
                     e->mode->mouse_goto(e, mouse_x - e->xleft,
                                         mouse_y - e->ytop);
                     switch(ev->button_event.button) {

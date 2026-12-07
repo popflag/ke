@@ -722,7 +722,8 @@ typedef struct EditState {
                  produce the display */
     int display_invalid; /* true if the display was invalidate. Full
                             redraw should be done */
-    int show_selection;  /* if true, the selection is displayed */
+    int show_selection;  /* temporary mouse selection is displayed */
+    int region_active;   /* keyboard mark is active; not saved with buffer */
     /* display area info */
     int width, height;
     int ytop, xleft;

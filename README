@@ -11,10 +11,15 @@ Build the driver once, then use it from the repository root:
     ./qe
 
 The default is a terminal editor with Unicode, keymaps, syntax highlighting,
-shell mode and directory browsing. It builds a single qe executable with
--O0 -g. There is no separate configure step or make dependency. The build
-needs a POSIX system and a C compiler; set CC to the compiler executable if
-needed. Source files and compiler flags are listed directly in nob.c.
+shell mode and directory browsing. Press C-Space to set the mark, then move
+with the cursor keys to highlight a region. C-g cancels the highlight; M-w
+copies the region and C-w cuts it. Copying, cutting, editing, starting a
+search or switching buffers ends the highlight.
+
+It builds a single qe executable with -O0 -g. There is no separate configure
+step or make dependency. The build needs a POSIX system and a C compiler;
+set CC to the compiler executable if needed. Source files and compiler flags
+are listed directly in nob.c.
 
     ./nob --release           # -O2, retaining debugging symbols
     ./nob --x11               # include the X11 display backend
