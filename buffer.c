@@ -1011,43 +1011,43 @@ static int utf8_count_chars(EditBuffer *b, Page *p, int page_offset,
     return n;
 }
 
-/* return the number of lines and column position for a buffer. In
-   UTF8, the continuation bytes are not counted so that the result does
-   not depend on how the chars are split between pages. */
-static void get_pos(u8 *buf, int size, int *line_ptr, int *col_ptr, 
-                    CharsetDecodeState *s)
+/* return the number of lines and column position at the end of the
+   first 'size' bytes of the page 'p' */
+static void get_pos(EditBuffer *b, Page *p, int page_offset, int size,
+                    int *line_ptr, int *col_ptr)
 {
-    u8 *p, *p1, *lp;
+    CharsetDecodeState *s = &b->charset_state;
+    u8 *q, *q1, *lq;
     int line, len, col, ch;
 
     line = 0;
-    p = buf;
-    lp = p;
-    p1 = p + size;
+    q = p->data;
+    lq = q;
+    q1 = q + size;
     for(;;) {
-        p = memchr(p, '\n', p1 - p);
-        if (!p)
+        q = memchr(q, '\n', q1 - q);
+        if (!q)
             break;
-        p++;
-        lp = p;
+        q++;
+        lq = q;
         line++;
     }
     /* now compute number of chars */
-    col = 0;
-    while (lp < p1) {
-        if (s->charset == &charset_utf8) {
-            col += !is_utf8_trail(*lp++);
-            continue;
+    if (b->charset == &charset_utf8) {
+        col = utf8_count_chars(b, p, page_offset, lq - p->data, size);
+    } else {
+        col = 0;
+        while (lq < q1) {
+            ch = s->table[*lq];
+            if (ch == ESCAPE_CHAR) {
+                /* XXX: incorrect, and potential problem if out of block */
+                len = utf8_length[*lq];
+                lq += len;
+            } else {
+                lq++;
+            }
+            col++;
         }
-        ch = s->table[*lp];
-        if (ch == ESCAPE_CHAR) {
-            /* XXX: incorrect, and potential problem if out of block */
-            len = utf8_length[*lp];
-            lp += len;
-        } else {
-            lp++;
-        }
-        col++;
     }
     *line_ptr = line;
     *col_ptr = col;
@@ -1056,19 +1056,18 @@ static void get_pos(u8 *buf, int size, int *line_ptr, int *col_ptr,
 int eb_goto_pos(EditBuffer *b, int line1, int col1)
 {
     Page *p, *p_end;
-    int line2, col2, line, col, offset, offset1;
-    u8 *q, *q_end, ch;
+    int line2, col2, line, col, offset, offset1, page_offset;
+    u8 *q, *q_end;
 
     line = 0;
     col = 0;
-    offset = 0;
+    page_offset = 0;
     p = b->page_table;
     p_end = b->page_table + b->nb_pages;
     while (p < p_end) {
         if (!(p->flags & PG_VALID_POS)) {
             p->flags |= PG_VALID_POS;
-            get_pos(p->data, p->size, &p->nb_lines, &p->col, 
-                    &b->charset_state);
+            get_pos(b, p, page_offset, p->size, &p->nb_lines, &p->col);
         }
         line2 = line + p->nb_lines;
         col2 = p->col;
@@ -1085,23 +1084,13 @@ int eb_goto_pos(EditBuffer *b, int line1, int col1)
                 q++;
                 line++;
             }
+            offset = q - p->data;
+            /* the page can start in the middle of a char, which is
+               counted in the previous page */
+            if (b->charset == &charset_utf8)
+                offset = utf8_char_start(b, p, page_offset, offset);
+            offset += page_offset;
             /* test if we want to go after the end of the line */
-            offset += q - p->data;
-            if (b->charset == &charset_utf8) {
-                /* same rule as get_pos(): the page can start in the
-                   middle of a char */
-                if (col >= col1)
-                    return offset;
-                while (eb_read(b, offset, &ch, 1) == 1) {
-                    if (!is_utf8_trail(ch)) {
-                        if (col >= col1 || ch == '\n')
-                            break;
-                        col++;
-                    }
-                    offset++;
-                }
-                return offset;
-            }
             while (col < col1 && eb_nextc(b, offset, &offset1) != '\n') {
                 col++;
                 offset = offset1;
@@ -1110,19 +1099,20 @@ int eb_goto_pos(EditBuffer *b, int line1, int col1)
         }
         line = line2;
         col = col2;
-        offset += p->size;
+        page_offset += p->size;
         p++;
     }
     return b->total_size;
 }
-        
+
 int eb_get_pos(EditBuffer *b, int *line_ptr, int *col_ptr, int offset)
 {
     Page *p, *p_end;
-    int line, col, line1, col1;
+    int line, col, line1, col1, page_offset;
 
     line = 0;
     col = 0;
+    page_offset = 0;
     p = b->page_table;
     p_end = p + b->nb_pages;
     for(;;) {
@@ -1132,18 +1122,17 @@ int eb_get_pos(EditBuffer *b, int *line_ptr, int *col_ptr, int offset)
             break;
         if (!(p->flags & PG_VALID_POS)) {
             p->flags |= PG_VALID_POS;
-            get_pos(p->data, p->size, &p->nb_lines, &p->col, 
-                    &b->charset_state);
+            get_pos(b, p, page_offset, p->size, &p->nb_lines, &p->col);
         }
         line += p->nb_lines;
         if (p->nb_lines)
             col = 0;
         col += p->col;
         offset -= p->size;
+        page_offset += p->size;
         p++;
     }
-    get_pos(p->data, offset, &line1, &col1, 
-            &b->charset_state);
+    get_pos(b, p, page_offset, offset, &line1, &col1);
     line += line1;
     if (line1)
         col = 0;

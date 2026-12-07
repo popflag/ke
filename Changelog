@@ -4,7 +4,8 @@ current:
 - new files and ASCII files use UTF8. The charset is detected with the
   first 4096 bytes.
 - invalid bytes in UTF8 files and in the shell output are displayed as
-  \xNN and never modified
+  \xNN and never modified. Each one counts as a char in the column
+  and char positions.
 - emoji and combining characters in the terminal
 - search and case conversion work on Unicode characters
 - yank converts the text to the charset of the buffer
