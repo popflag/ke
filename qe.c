@@ -6328,7 +6328,8 @@ void qe_init(void *opaque)
     char *home_path;
 
     /* compute resources path */
-    strcpy(qe_state.res_path, 
+    strcpy(qe_state.res_path,
+           CONFIG_QE_RESOURCE_PATH ":"
            CONFIG_QE_PREFIX "/share/qe:" CONFIG_QE_PREFIX "/lib/qe:"
            "/usr/share/qe:/usr/lib/qe");
     home_path = getenv("HOME");

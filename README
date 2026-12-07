@@ -1,29 +1,56 @@
-----------------------------------------------------------
-                     Compiling
-----------------------------------------------------------
+QEmacs
+======
 
-* If you want image, audio and video support, download FFmpeg at
-  http://ffmpeg.org and install it in the qemacs/ directory (it should
-  be in qemacs/ffmpeg).
+Development build
+-----------------
 
-* Launch the configure tool './configure'. You can look at the
-  possible options by typing './configure --help'.
+Build the driver once, then use it from the repository root:
 
-* Type 'make' to compile qemacs and its associated tools.
+    cc -std=c99 -O2 -o nob nob.c
+    ./nob
+    ./qe
 
-* type 'make install' as root to install it in /usr/local.
+The default is a terminal editor with Unicode, keymaps, syntax highlighting,
+shell mode and directory browsing. It builds a single qe executable with
+-O0 -g. There is no separate configure step or make dependency. The build
+needs a POSIX system and a C compiler; set CC to the compiler executable if
+needed. Source files and compiler flags are listed directly in nob.c.
 
-----------------------------------------------------------
-                     Documentation
-----------------------------------------------------------
+    ./nob --release           # -O2, retaining debugging symbols
+    ./nob --x11               # include the X11 display backend
+    ./nob run -- -nw file.c   # build and launch with editor arguments
+    ./nob test               # build and run terminal regressions
+    ./nob clean              # remove build/ and qe
 
-Read the file qe-doc.html.
+X11 is optional and needs X11/Xext development headers and libraries. It can
+be combined with --release. Each invocation uses its own options; for example,
+./nob without options always builds the debug terminal editor.
 
-----------------------------------------------------------
-                     Licensing
-----------------------------------------------------------
+nob rebuilds itself when nob.c or vendor/nob.h changes. Objects, generated
+configuration, module registration and command signatures stay under build/.
+Source/header edits and changes to compiler commands invalidate affected
+outputs. The editor reads keymaps and ligatures directly from this repository,
+so running the development binary does not require installation.
 
-QEmacs is released under the GNU Lesser General Public License (read
-the accompagning COPYING file).
+Tests require Python 3 and /bin/bash:
+
+    ./nob test
+    python3 tests/test-build.py
+
+The second command checks incremental builds, debug/optimized mode switching,
+compiler failure recovery and cleanup in a temporary source copy. To test
+optional X11 compilation too, run python3 tests/test-build.py --x11.
+
+This build driver covers the editor's current development workflow. Historical
+media dependencies, renderer/conversion tools, cross compilation, installation
+and packaging are outside its scope. Their source files remain available for
+future work. Read qe-doc.html for editor commands and usage.
+
+Licensing
+---------
+
+QEmacs is released under the GNU Lesser General Public License (see COPYING).
+The vendored nob.h is dual-licensed under the public domain and MIT licenses;
+see vendor/README.md and the license text in vendor/nob.h.
 
 Fabrice Bellard.
