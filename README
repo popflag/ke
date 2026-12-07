@@ -37,14 +37,25 @@ Source/header edits and changes to compiler commands invalidate affected
 outputs. The editor reads keymaps and ligatures directly from this repository,
 so running the development binary does not require installation.
 
-Tests require Python 3 and /bin/bash:
+Tests are written in C and compiled by nob. Terminal tests use POSIX
+pseudoterminals, /bin/bash and a C.UTF-8 or en_US.UTF-8 locale:
 
     ./nob test
-    python3 tests/test-build.py
+    ./nob test-build
 
 The second command checks incremental builds, debug/optimized mode switching,
 compiler failure recovery and cleanup in a temporary source copy. To test
-optional X11 compilation too, run python3 tests/test-build.py --x11.
+optional X11 compilation too, run ./nob test-build --x11.
+
+Unicode tables are checked in as unicode_data.c. To regenerate them, extract
+https://www.unicode.org/Public/zipped/15.1.0/UCD.zip into a directory containing
+UnicodeData.txt, EastAsianWidth.txt and SpecialCasing.txt, then run:
+
+    cc -std=c99 -O2 -o /tmp/gen-unicode-data tools/gen-unicode-data.c
+    /tmp/gen-unicode-data /path/to/ucd > unicode_data.c
+
+The C generator reads the Unicode version from the data files. Normal builds
+and tests use the checked-in tables and do not require the source UCD files.
 
 This build driver covers the editor's current development workflow. Historical
 media dependencies, renderer/conversion tools, cross compilation, installation

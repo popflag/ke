@@ -192,12 +192,28 @@ static bool build(void)
     return ok;
 }
 
+static bool build_test(const char *source, const char *output)
+{
+    if (!nob_mkdir_if_not_exists("build")) return false;
+    Nob_File_Paths inputs = {0};
+    nob_da_append(&inputs, source);
+    nob_da_append(&inputs, "vendor/nob.h");
+    Nob_Cmd cmd = {0};
+    nob_cmd_append(&cmd, cc, "-std=c99", "-Wall", "-Wextra", "-Werror", "-g",
+                   release ? "-O2" : "-O0", "-o", output, source);
+    bool ok = run_changed(output, inputs, &cmd);
+    nob_cmd_free(cmd);
+    nob_da_free(inputs);
+    return ok;
+}
+
 static void usage(void)
 {
-    puts("Usage: ./nob [build|run|test|clean] [--release] [--x11]\n"
+    puts("Usage: ./nob [build|run|test|test-build|clean] [--release] [--x11]\n"
          "  build       Build ./qe (default: terminal editor, -O0 -g)\n"
          "  run         Build and run; pass editor arguments after --\n"
-         "  test        Build and run the terminal regression suite\n"
+         "  test        Build and run the C terminal regression suite\n"
+         "  test-build  Check build dependencies, modes and cleanup in a temporary copy\n"
          "  clean       Remove build/ and ./qe\n"
          "  --release   Compile with -O2; keep debugging symbols\n"
          "  --x11       Include X11 display support (requires X11/Xext development files)\n"
@@ -210,7 +226,8 @@ int main(int argc, char **argv)
     const char *action = "build";
     int first = 1, run_args = argc;
     if (argc > 1 && argv[1][0] != '-') { action = argv[1]; first = 2; }
-    if (strcmp(action, "build") && strcmp(action, "run") && strcmp(action, "test") && strcmp(action, "clean")) {
+    if (strcmp(action, "build") && strcmp(action, "run") && strcmp(action, "test") &&
+        strcmp(action, "test-build") && strcmp(action, "clean")) {
         nob_log(NOB_ERROR, "Unknown command: %s", action); return 1;
     }
     for (int i = first; i < argc; ++i) {
@@ -231,12 +248,19 @@ int main(int argc, char **argv)
     }
     cc = getenv("CC");
     if (!cc || !*cc) cc = "cc";
+    if (!strcmp(action, "test-build")) {
+        if (!build_test("tests/test-build.c", "build/test-build")) return 1;
+        nob_cmd_append(&cmd, "./build/test-build");
+        if (x11) nob_cmd_append(&cmd, "--x11");
+        return nob_cmd_run(&cmd) ? 0 : 1;
+    }
     if (!build()) return 1;
     if (!strcmp(action, "run")) {
         nob_cmd_append(&cmd, "./qe");
         for (int i = run_args; i < argc; ++i) nob_cmd_append(&cmd, argv[i]);
     } else if (!strcmp(action, "test")) {
-        nob_cmd_append(&cmd, "python3", "-u", "tests/test-utf8-tty.py", "./qe");
+        if (!build_test("tests/test-utf8-tty.c", "build/test-utf8-tty")) return 1;
+        nob_cmd_append(&cmd, "./build/test-utf8-tty", "./qe");
     } else return 0;
     return nob_cmd_run(&cmd) ? 0 : 1;
 }
