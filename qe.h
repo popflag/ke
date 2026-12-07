@@ -252,6 +252,12 @@ typedef struct UTF8Stream {
 
 int utf8_stream_decode(UTF8Stream *s, int byte, int chars[MAX_CHAR_BYTES]);
 
+/* the chars are Unicode: the ctype functions cannot be used */
+static inline int qe_isspace(int c)
+{
+    return c == ' ' || (c >= '\t' && c <= '\r');
+}
+
 QECharset *get_locale_charset(void);
 
 QECharset *find_charset(const char *str);

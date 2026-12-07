@@ -491,7 +491,7 @@ void do_fill_paragraph(EditState *s)
     if (!eb_is_empty_line(s->b, offset)) {
         while (offset < par_end) {
             c = eb_nextc(s->b, offset, &offset);
-            if (!isspace(c))
+            if (!qe_isspace(c))
                 break;
             indent_size++;
         }
@@ -508,20 +508,20 @@ void do_fill_paragraph(EditState *s)
         space_size = 0;
         while (offset < par_end) {
             c = eb_nextc(s->b, offset, &offset1);
-            if (!isspace(c))
+            if (!qe_isspace(c))
                 break;
             offset = offset1;
             space_size++;
         }
-        /* skip word */
+        /* skip word. Its size is in columns. */
         word_start = offset;
         word_size = 0;
         while (offset < par_end) {
             c = eb_nextc(s->b, offset, &offset1);
-            if (isspace(c))
+            if (qe_isspace(c))
                 break;
             offset = offset1;
-            word_size++;
+            word_size += unicode_char_width(c);
         }
         
         if (word_count == 0) {
