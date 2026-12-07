@@ -1039,12 +1039,41 @@ static Bool test_event(Display *dpy, XEvent *ev, char *arg)
     return (ev->type == SelectionNotify);
 }
 
+/* The selection is exchanged in UTF8 if the other application
+   supports it, else in 8859-1, as specified by the ICCCM. */
+static Atom get_utf8_string_atom(void)
+{
+    static Atom xa_utf8_string = None;
+
+    if (xa_utf8_string == None)
+        xa_utf8_string = XInternAtom(display, "UTF8_STRING", False);
+    return xa_utf8_string;
+}
+
+/* ask the owner of the selection to convert it to 'target'. Return the
+   property which contains the result, or None if it is not
+   supported. */
+static Atom selection_convert(Atom target)
+{
+    Atom prop;
+    XEvent xev;
+
+    prop = XInternAtom (display, "VT_SELECTION", False);
+    XConvertSelection (display, XA_PRIMARY, target,
+                       prop, window, CurrentTime);
+
+    /* XXX: add timeout too if the target application is not well
+       educated */
+    XIfEvent(display, &xev, test_event, NULL);
+    return xev.xselection.property;
+}
+
 /* request the selection from the GUI and put it in a new yank buffer
    if needed */
 static void term_selection_request(QEditScreen *s)
 {
     Window w;
-    Atom prop;
+    Atom prop, target;
     long nread;
     unsigned long bytes_after;
     unsigned char *data;
@@ -1052,48 +1081,50 @@ static void term_selection_request(QEditScreen *s)
     int actual_fmt;
     unsigned long nitems;
     EditBuffer *b;
-    XEvent xev;
+    QECharset *charset;
 
     w = XGetSelectionOwner (display, XA_PRIMARY);
     if (w == None || w == window)
         return; /* qemacs can use its own selection */
 
-    /* use X11 selection (Will be pasted when receiving
-       SelectionNotify event) */
-    prop = XInternAtom (display, "VT_SELECTION", False);
-    XConvertSelection (display, XA_PRIMARY, XA_STRING,
-                       prop, window, CurrentTime);
+    target = get_utf8_string_atom();
+    charset = &charset_utf8;
+    prop = selection_convert(target);
+    if (prop == None) {
+        target = XA_STRING;
+        charset = &charset_8859_1;
+        prop = selection_convert(target);
+        if (prop == None)
+            return;
+    }
 
-    /* XXX: add timeout too if the target application is not well
-       educated */
-    XIfEvent(display, &xev, test_event, NULL);
-    
-    w = xev.xselection.requestor;
-    prop = xev.xselection.property;
-    
-    /* copy GUI selection a new yank buffer */
+    /* copy GUI selection a new yank buffer. do_yank() converts it to
+       the charset of the edited buffer. */
     b = new_yank_buffer();
-    
+    eb_set_charset(b, charset);
+
     nread = 0;
     for(;;) {
-        if ((XGetWindowProperty (display, w, prop,
+        data = NULL;
+        if ((XGetWindowProperty (display, window, prop,
                                  nread/4, 4096, True,
                                  AnyPropertyType, &actual_type, &actual_fmt,
                                  &nitems, &bytes_after,
                                  &data) != Success) ||
-            (actual_type != XA_STRING)) {
-            XFree (data);
+            actual_type != target || actual_fmt != 8) {
+            if (data)
+                XFree (data);
             break;
         }
-        
-       eb_write(b, nread, data, nitems);
-       
-       nread += nitems;
-       XFree (data);
-       
-       if (bytes_after == 0)
-           break;
-   }
+
+        eb_write(b, nread, data, nitems);
+
+        nread += nitems;
+        XFree (data);
+
+        if (bytes_after == 0)
+            break;
+    }
 }
 
 /* send qemacs selection to requestor */
