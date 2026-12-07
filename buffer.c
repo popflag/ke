@@ -927,6 +927,90 @@ static inline int is_utf8_trail(int c)
     return c >= 0x80 && c < 0xc0;
 }
 
+/* In UTF8, the chars are counted as eb_nextc() finds them: each byte
+   of an invalid sequence is a char. As a char can cross the limits of
+   a page, the bytes around the page are read in the other pages, so
+   the cached counts also depend on them (see eb_invalidate_pos()).
+   The positions are relative to the page 'p', located at
+   'page_offset' in the buffer, and can be outside of it. */
+
+/* return the byte at 'pos', or -1 if it is outside the buffer */
+static int page_getc(EditBuffer *b, Page *p, int page_offset, int pos)
+{
+    u8 c;
+
+    if (pos >= 0 && pos < p->size)
+        return p->data[pos];
+    if (page_offset + pos < 0 || eb_read(b, page_offset + pos, &c, 1) != 1)
+        return -1;
+    return c;
+}
+
+/* return the size of the char which starts at 'pos' */
+static int utf8_char_size(EditBuffer *b, Page *p, int page_offset, int pos)
+{
+    u8 buf[MAX_CHAR_BYTES + 1];
+    const u8 *q;
+    const char *r;
+    int c, len;
+
+    c = page_getc(b, p, page_offset, pos);
+    if (c < 0xc0)
+        return 1;
+    len = utf8_length[c];
+    if (pos >= 0 && pos + len <= p->size) {
+        q = p->data + pos;
+    } else {
+        /* eb_read() is short at the end of the buffer */
+        memset(buf, 0, sizeof(buf));
+        eb_read(b, page_offset + pos, buf, len);
+        q = buf;
+    }
+    r = (const char *)q;
+    utf8_decode_raw(&r);
+    return r - (const char *)q;
+}
+
+/* return the first char start at or after 'pos', which can be inside a
+   char starting before */
+static int utf8_char_start(EditBuffer *b, Page *p, int page_offset, int pos)
+{
+    int i, c, len;
+
+    if (!is_utf8_trail(page_getc(b, p, page_offset, pos)))
+        return pos;
+    /* look for the first byte of the char */
+    for(i = pos - 1; i >= pos - (MAX_CHAR_BYTES - 1); i--) {
+        c = page_getc(b, p, page_offset, i);
+        if (c < 0)
+            break;
+        if (!is_utf8_trail(c)) {
+            len = utf8_char_size(b, p, page_offset, i);
+            if (i + len > pos)
+                pos = i + len;
+            break;
+        }
+    }
+    return pos;
+}
+
+/* return the number of chars which start in [start, end) */
+static int utf8_count_chars(EditBuffer *b, Page *p, int page_offset,
+                            int start, int end)
+{
+    int pos, n;
+
+    if (start >= end)
+        return 0;
+    n = 0;
+    pos = utf8_char_start(b, p, page_offset, start);
+    while (pos < end) {
+        pos += utf8_char_size(b, p, page_offset, pos);
+        n++;
+    }
+    return n;
+}
+
 /* return the number of lines and column position for a buffer. In
    UTF8, the continuation bytes are not counted so that the result does
    not depend on how the chars are split between pages. */
@@ -1073,45 +1157,25 @@ int eb_get_pos(EditBuffer *b, int *line_ptr, int *col_ptr, int offset)
 /************************************************************/
 /* char offset computation */
 
-static int get_chars(u8 *buf, int size, QECharset *charset)
+/* return the number of chars in the first 'size' bytes of the page */
+static int get_chars(EditBuffer *b, Page *p, int page_offset, int size)
 {
-    int nb_chars, c;
-    u8 *buf_end, *buf_ptr;
-
-    if (charset != &charset_utf8)
+    if (b->charset != &charset_utf8)
         return size;
-
-    nb_chars = 0;
-    buf_ptr = buf;
-    buf_end = buf + size;
-    while (buf_ptr < buf_end) {
-        c = *buf_ptr++;
-        if (c < 0x80 || c >= 0xc0)
-            nb_chars++;
-    }
-    return nb_chars;
+    return utf8_count_chars(b, p, page_offset, 0, size);
 }
 
-static int goto_char(u8 *buf, int pos, QECharset *charset)
+/* return the offset in the page of its char number 'pos' */
+static int goto_char(EditBuffer *b, Page *p, int page_offset, int pos)
 {
-    int nb_chars, c;
-    u8 *buf_ptr;
+    int offset;
 
-    if (charset != &charset_utf8)
+    if (b->charset != &charset_utf8)
         return pos;
-
-    nb_chars = 0;
-    buf_ptr = buf;
-    for(;;) {
-        c = *buf_ptr;
-        if (c < 0x80 || c >= 0xc0) {
-            if (nb_chars >= pos)
-                break;
-            nb_chars++;
-        }
-        buf_ptr++;
-    }
-    return buf_ptr - buf;
+    offset = utf8_char_start(b, p, page_offset, 0);
+    for(; pos > 0; pos--)
+        offset += utf8_char_size(b, p, page_offset, offset);
+    return offset;
 }
 
 /* gives the byte offset of a given character, taking the charset into
@@ -1132,10 +1196,10 @@ int eb_goto_char(EditBuffer *b, int pos)
         while (p < p_end) {
             if (!(p->flags & PG_VALID_CHAR)) {
                 p->flags |= PG_VALID_CHAR;
-                p->nb_chars = get_chars(p->data, p->size, b->charset);
+                p->nb_chars = get_chars(b, p, offset, p->size);
             }
             if (pos < p->nb_chars) {
-                offset += goto_char(p->data, pos, b->charset);
+                offset += goto_char(b, p, offset, pos);
                 break;
             } else {
                 pos -= p->nb_chars;
@@ -1151,7 +1215,7 @@ int eb_goto_char(EditBuffer *b, int pos)
    the charset into account */
 int eb_get_char_offset(EditBuffer *b, int offset)
 {
-    int pos;
+    int pos, page_offset;
     Page *p, *p_end;
 
     /* if no decoding function in charset, it means it is 8 bit only */
@@ -1163,20 +1227,22 @@ int eb_get_char_offset(EditBuffer *b, int offset)
         p = b->page_table;
         p_end = p + b->nb_pages;
         pos = 0;
+        page_offset = 0;
         for(;;) {
             if (p >= p_end)
                 goto the_end;
             if (offset < p->size)
                 break;
             if (!(p->flags & PG_VALID_CHAR)) {
-                p->nb_chars = get_chars(p->data, p->size, b->charset);
+                p->nb_chars = get_chars(b, p, page_offset, p->size);
                 p->flags |= PG_VALID_CHAR;
             }
             pos += p->nb_chars;
             offset -= p->size;
+            page_offset += p->size;
             p++;
         }
-        pos += get_chars(p->data, offset, b->charset);
+        pos += get_chars(b, p, page_offset, offset);
     the_end: ;
     }
     return pos;
