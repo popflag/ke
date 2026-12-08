@@ -44,9 +44,7 @@ static void qe_key_process(int key);
 ModeSavedData *generic_mode_save_data(EditState *s);
 void generic_text_display(EditState *s);
 static void display1(DisplayState *s);
-#ifndef CONFIG_TINY
 static void save_selection(void);
-#endif
 static CompletionFunc find_completion(const char *name);
 
 QEmacsState qe_state;
@@ -1026,7 +1024,6 @@ void text_move_left_right_visual(EditState *s, int dir)
 }
 
 /* mouse get cursor func */
-#ifndef CONFIG_TINY
 
 /* called each time the cursor could be displayed */
 typedef struct {
@@ -1107,11 +1104,6 @@ void text_mouse_goto(EditState *s, int x, int y)
     if (s->mouse_force_highlight)
         s->force_highlight = 1;
 }
-#else
-void text_mouse_goto(EditState *s, int x, int y)
-{
-}
-#endif
 
 void do_char(EditState *s, int key)
 {
@@ -2633,7 +2625,6 @@ static int bidir_compute_attributes(TypeLink *list_tab, int max_size,
 }
 #endif
 
-#if !defined(CONFIG_TINY) || 1
 /************************************************************/
 /* colorization handling */
 /* NOTE: only one colorization mode can be selected at a time for a
@@ -2732,12 +2723,6 @@ void set_colorize_func(EditState *s, ColorizeFunc colorize_func)
         s->colorize_func = colorize_func;
     }
 }
-                          
-#else
-void set_colorize_func(EditState *s, ColorizeFunc colorize_func)
-{
-}
-#endif
 
 #define RLE_EMBEDDINGS_SIZE    128
 #define COLORED_MAX_LINE_SIZE  1024
@@ -3242,9 +3227,7 @@ static void parse_args(ExecCmdState *es)
             if (d->action.func != (void *)do_backspace)
                 s->compose_len = 0;
         }
-#ifndef CONFIG_TINY
         save_selection();
-#endif
         call_func(d->action.func, es->nb_args, es->args, es->args_type);
     } while (--rep_count > 0);
 
@@ -5643,8 +5626,6 @@ int __is_user_input_pending(void)
 
 #endif
 
-#ifndef CONFIG_TINY
-
 void window_get_min_size(EditState *s, int *w_ptr, int *h_ptr)
 {
     QEmacsState *qs = &qe_state;
@@ -5916,7 +5897,6 @@ void mouse_event(QEEvent *ev)
         break;
     }
 }
-#endif
 
 /* put key in the unget buffer so that get_key() will return it */
 void unget_key(int key)
@@ -5943,7 +5923,6 @@ void qe_handle_event(QEEvent *ev)
         edit_display(qs);
         dpy_flush(qs->screen);
         break;
-#ifndef CONFIG_TINY
     case QE_BUTTON_PRESS_EVENT:
     case QE_BUTTON_RELEASE_EVENT:
     case QE_MOTION_EVENT:
@@ -5952,7 +5931,6 @@ void qe_handle_event(QEEvent *ev)
     case QE_SELECTION_CLEAR_EVENT:
         save_selection();
         goto redraw;
-#endif
     default:
         break;
     }
