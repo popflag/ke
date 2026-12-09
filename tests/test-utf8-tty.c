@@ -490,8 +490,9 @@ static Screen screen(Bytes data, int variant)
 }
 
 typedef struct Range { int row, start, end; } Range;
-static void check_selection(const char *name, Bytes initial, Run spec,
-                            const Range *ranges, size_t range_count)
+/* Check that exactly the cells in ranges are drawn with the fg/bg pair. */
+static void check_colored(const char *kind, int fg, int bg, const char *name,
+                          Bytes initial, Run spec, const Range *ranges, size_t range_count)
 {
     File files[] = {{"t.txt", initial}, {"other", B("xyz\n")}};
     spec.files = files;
@@ -503,16 +504,28 @@ static void check_selection(const char *name, Bytes initial, Run spec,
         bool expected = false;
         for (size_t i = 0; i < range_count; i++)
             if (ranges[i].row == y && ranges[i].start <= x && x < ranges[i].end) expected = true;
-        bool selected = s.cells[y][x].fg == 7 && s.cells[y][x].bg == 4;
-        if (expected != selected) {
-            if (ok) fprintf(stderr, "  selection differs at row %d column %d\n", y, x);
+        bool colored = s.cells[y][x].fg == fg && s.cells[y][x].bg == bg;
+        if (expected != colored) {
+            if (ok) fprintf(stderr, "  %s differs at row %d column %d\n", kind, y, x);
             ok = false;
         }
     }
     char label[160];
-    snprintf(label, sizeof(label), "selection: %s", name);
+    snprintf(label, sizeof(label), "%s: %s", kind, name);
     check(label, ok);
     free_result(r);
+}
+
+static void check_selection(const char *name, Bytes initial, Run spec,
+                            const Range *ranges, size_t range_count)
+{
+    check_colored("selection", 7, 4, name, initial, spec, ranges, range_count);
+}
+
+static void check_isearch(const char *name, Bytes initial, Run spec,
+                          const Range *ranges, size_t range_count)
+{
+    check_colored("isearch", 0, 3, name, initial, spec, ranges, range_count);
 }
 
 static void check_screen(const char *name, Bytes initial, Run spec,
@@ -644,6 +657,33 @@ static void test_selection(void)
     check_edit("cut active Unicode region and yank", B("a中é😀z\n"),
                (Run){CHUNKS(B("\006"), B("\000"), B("\006\006\006"), B("\027"), B("\005"), B("\031"))}, B("az中é😀\n"));
 #undef REGION
+}
+
+static void test_isearch_highlight(void)
+{
+#define SEARCH B("\023"), B("bc")
+    struct Highlight {
+        const char *name;
+        Run spec;
+        Range range;
+        size_t range_count;
+    } cases[] = {
+        {"current match", {CHUNKS(SEARCH)}, {0, 1, 3}, 1},
+        {"next match", {CHUNKS(SEARCH, B("\023"))}, {0, 4, 6}, 1},
+        {"backward", {CHUNKS(B("\005"), B("\022"), B("bc"))}, {0, 4, 6}, 1},
+        {"shrink with backspace", {CHUNKS(SEARCH, B("\177"))}, {0, 1, 2}, 1},
+        {"failing search", {CHUNKS(B("\023"), B("zz"))}, {0, 0, 0}, 0},
+        {"return clears", {CHUNKS(SEARCH, B("\r"))}, {0, 0, 0}, 0},
+        {"quit clears", {CHUNKS(SEARCH, B("\007"))}, {0, 0, 0}, 0},
+        {"exit key clears", {CHUNKS(SEARCH, B("\006"))}, {0, 0, 0}, 0},
+    };
+    for (size_t i = 0; i < COUNT(cases); i++)
+        check_isearch(cases[i].name, B("abcabc\n"), cases[i].spec,
+                      &cases[i].range, cases[i].range_count);
+    Range wide[] = {{0, 1, 4}};
+    check_isearch("wide chars", B("a中b中\n"),
+                  (Run){CHUNKS(B("\023"), B("中b"))}, wide, COUNT(wide));
+#undef SEARCH
 }
 
 static void test_editing(void)
@@ -975,6 +1015,7 @@ int main(int argc, char **argv)
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
     test_selection();
+    test_isearch_highlight();
     test_editing();
     test_display();
     test_shell();

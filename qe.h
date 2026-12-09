@@ -724,6 +724,8 @@ typedef struct EditState {
                             redraw should be done */
     int show_selection;  /* temporary mouse selection is displayed */
     int region_active;   /* keyboard mark is active; not saved with buffer */
+    /* current isearch match [isearch_start, isearch_end), empty if none */
+    int isearch_start, isearch_end;
     /* display area info */
     int width, height;
     int ytop, xleft;

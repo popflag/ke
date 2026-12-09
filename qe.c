@@ -2429,8 +2429,11 @@ int display_char_bidir(DisplayState *s, int offset1, int offset2,
 
     style = (ch >> STYLE_SHIFT);
 
-    /* special code to colorize block */
     e = s->edit_state;
+    /* current isearch match replaces the syntax style */
+    if (offset1 >= e->isearch_start && offset1 < e->isearch_end)
+        style = QE_STYLE_ISEARCH;
+    /* special code to colorize block */
     if (e->show_selection || e->region_active) {
         int mark = e->b->mark;
         int offset = e->offset;
@@ -4928,7 +4931,13 @@ static void isearch_display(ISearchState *is)
         if (is->found_offset >= 0)
             s->offset = found_end;
     }
-            
+    if (is->found_offset >= 0) {
+        s->isearch_start = is->found_offset;
+        s->isearch_end = found_end;
+    } else {
+        s->isearch_start = s->isearch_end = 0;
+    }
+
     /* display search string */
     uq = ubuf;
     if (is->found_offset < 0 && len > 0)
@@ -4990,6 +4999,10 @@ static void isearch_key(void *opaque, int ch)
         }
         qe_ungrab_keys();
         free(is);
+        /* remove the match highlight; grabbed keys get no redisplay */
+        s->isearch_start = s->isearch_end = 0;
+        edit_display(s->qe_state);
+        dpy_flush(s->screen);
         return;
     case KEY_CTRL('s'):
         is->dir = 1;
